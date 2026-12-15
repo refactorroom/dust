@@ -5,9 +5,14 @@ use crate::cli::DeleteMode;
 use crate::utils::{dir_size, run_command_capture, safe_clean_dir_contents_within, safe_delete_path};
 
 pub mod go;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub mod linux;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub mod macos;
 pub mod node;
 pub mod rust;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub mod windows;
 
 /// High-level category of a cache cleaner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,7 +20,7 @@ pub enum CleanCategory {
     Go,
     Rust,
     Node,
-    MacOS,
+    System,
     Project,
 }
 
@@ -25,7 +30,24 @@ impl fmt::Display for CleanCategory {
             CleanCategory::Go => write!(f, "Go"),
             CleanCategory::Rust => write!(f, "Rust"),
             CleanCategory::Node => write!(f, "Node"),
-            CleanCategory::MacOS => write!(f, "macOS"),
+            CleanCategory::System => {
+                #[cfg(target_os = "macos")]
+                {
+                    write!(f, "macOS")
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    write!(f, "Linux")
+                }
+                #[cfg(target_os = "windows")]
+                {
+                    write!(f, "Windows")
+                }
+                #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+                {
+                    write!(f, "System")
+                }
+            }
             CleanCategory::Project => write!(f, "Project"),
         }
     }
@@ -59,7 +81,7 @@ pub trait Cleaner: Send + Sync {
 }
 
 /// Builds the selected set of registered cleaners according to CLI category flags.
-pub fn build_cleaners(go: bool, rust: bool, node: bool, macos: bool) -> Vec<Box<dyn Cleaner>> {
+pub fn build_cleaners(go: bool, rust: bool, node: bool, system: bool) -> Vec<Box<dyn Cleaner>> {
     let mut cleaners: Vec<Box<dyn Cleaner>> = Vec::new();
     if go {
         cleaners.push(Box::new(go::GoCleaner::new()));
@@ -72,10 +94,26 @@ pub fn build_cleaners(go: bool, rust: bool, node: bool, macos: bool) -> Vec<Box<
         cleaners.push(Box::new(node::PnpmCleaner::new()));
         cleaners.push(Box::new(node::YarnCleaner::new()));
     }
-    if macos {
-        cleaners.push(Box::new(macos::XcodeDerivedDataCleaner::new()));
-        cleaners.push(Box::new(macos::HomebrewCleaner::new()));
-        cleaners.push(Box::new(macos::CocoaPodsCleaner::new()));
+    if system {
+        #[cfg(target_os = "macos")]
+        {
+            cleaners.push(Box::new(macos::XcodeDerivedDataCleaner::new()));
+            cleaners.push(Box::new(macos::HomebrewCleaner::new()));
+            cleaners.push(Box::new(macos::CocoaPodsCleaner::new()));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            cleaners.push(Box::new(linux::LinuxbrewCleaner::new()));
+            cleaners.push(Box::new(linux::FlatpakCleaner::new()));
+            cleaners.push(Box::new(linux::XdgDevCacheCleaner::new()));
+        }
+        #[cfg(target_os = "windows")]
+        {
+            cleaners.push(Box::new(windows::NuGetCleaner::new()));
+            cleaners.push(Box::new(windows::ScoopCleaner::new()));
+            cleaners.push(Box::new(windows::ChocolateyCleaner::new()));
+            cleaners.push(Box::new(windows::WingetCacheCleaner::new()));
+        }
     }
     cleaners
 }
@@ -222,12 +260,19 @@ mod tests {
         assert_eq!(CleanCategory::Go.to_string(), "Go");
         assert_eq!(CleanCategory::Rust.to_string(), "Rust");
         assert_eq!(CleanCategory::Node.to_string(), "Node");
-        assert_eq!(CleanCategory::MacOS.to_string(), "macOS");
+        #[cfg(target_os = "macos")]
+        assert_eq!(CleanCategory::System.to_string(), "macOS");
+        #[cfg(target_os = "linux")]
+        assert_eq!(CleanCategory::System.to_string(), "Linux");
+        #[cfg(target_os = "windows")]
+        assert_eq!(CleanCategory::System.to_string(), "Windows");
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        assert_eq!(CleanCategory::System.to_string(), "System");
         assert_eq!(CleanCategory::Project.to_string(), "Project");
     }
 
     #[test]
-    fn build_cleaners_respects_flags_and_all_cleaners_registers_all_eight() {
+    fn build_cleaners_respects_flags_and_all_cleaners_registers_active_os_cleaners() {
         assert!(build_cleaners(false, false, false, false).is_empty());
 
         let only_go = build_cleaners(true, false, false, false);
@@ -244,21 +289,30 @@ mod tests {
             .iter()
             .all(|c| c.category() == CleanCategory::Node));
 
-        let only_macos = build_cleaners(false, false, false, true);
-        assert_eq!(only_macos.len(), 3);
-        assert!(only_macos
+        #[cfg(target_os = "macos")]
+        let expected_system_count = 3;
+        #[cfg(target_os = "linux")]
+        let expected_system_count = 3;
+        #[cfg(target_os = "windows")]
+        let expected_system_count = 4;
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        let expected_system_count = 0;
+
+        let only_system = build_cleaners(false, false, false, true);
+        assert_eq!(only_system.len(), expected_system_count);
+        assert!(only_system
             .iter()
-            .all(|c| c.category() == CleanCategory::MacOS));
+            .all(|c| c.category() == CleanCategory::System));
 
         let all = all_cleaners();
-        assert_eq!(all.len(), 8);
+        assert_eq!(all.len(), 5 + expected_system_count);
         assert_eq!(all[0].category(), CleanCategory::Go);
         assert_eq!(all[1].category(), CleanCategory::Rust);
         assert_eq!(all[2].category(), CleanCategory::Node);
         assert_eq!(all[3].category(), CleanCategory::Node);
         assert_eq!(all[4].category(), CleanCategory::Node);
-        assert_eq!(all[5].category(), CleanCategory::MacOS);
-        assert_eq!(all[6].category(), CleanCategory::MacOS);
-        assert_eq!(all[7].category(), CleanCategory::MacOS);
+        assert!(all[5..]
+            .iter()
+            .all(|c| c.category() == CleanCategory::System));
     }
 }

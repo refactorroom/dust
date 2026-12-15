@@ -22,12 +22,12 @@ fn clean_dir_cleaner(
     mode: DeleteMode,
 ) -> CleanResult {
     if !path.exists() {
-        return skipped_result(name, CleanCategory::MacOS, skip_reason);
+        return skipped_result(name, CleanCategory::System, skip_reason);
     }
 
     clean_dirs_with_mode(
         name,
-        CleanCategory::MacOS,
+        CleanCategory::System,
         &[path.to_path_buf()],
         mode,
         allowed_root,
@@ -66,7 +66,7 @@ impl Cleaner for XcodeDerivedDataCleaner {
     }
 
     fn category(&self) -> CleanCategory {
-        CleanCategory::MacOS
+        CleanCategory::System
     }
 
     fn detect(&self) -> bool {
@@ -130,7 +130,7 @@ impl Cleaner for HomebrewCleaner {
     }
 
     fn category(&self) -> CleanCategory {
-        CleanCategory::MacOS
+        CleanCategory::System
     }
 
     fn detect(&self) -> bool {
@@ -195,7 +195,7 @@ impl Cleaner for CocoaPodsCleaner {
     }
 
     fn category(&self) -> CleanCategory {
-        CleanCategory::MacOS
+        CleanCategory::System
     }
 
     fn detect(&self) -> bool {
@@ -270,7 +270,7 @@ mod tests {
 
         let brew =
             HomebrewCleaner::with_config(false, brew_cache.clone(), home.path().to_path_buf());
-        assert_eq!(brew.category(), CleanCategory::MacOS);
+        assert_eq!(brew.category(), CleanCategory::System);
         assert!(brew.detect());
         assert_eq!(brew.estimate_size(), 1024);
 

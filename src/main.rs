@@ -33,7 +33,7 @@ fn run_cli(cli: &Cli) -> anyhow::Result<()> {
         cli.all || cli.go,
         cli.all || cli.rust,
         cli.all || cli.node,
-        cli.all || cli.macos,
+        cli.all || cli.system,
     );
 
     let mut results = Vec::new();
