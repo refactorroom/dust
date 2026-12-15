@@ -28,7 +28,7 @@ pub struct Cli {
     #[arg(long, hide = true, requires_all = ["desktop", "dry_run"])]
     pub details: bool,
 
-    /// Select Go, Rust, Node and (on macOS) macOS caches
+    /// Select Go, Rust, Node, Python, Docker, JVM and macOS caches where available
     #[arg(long)]
     pub all: bool,
 
