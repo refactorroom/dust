@@ -96,32 +96,40 @@ fn paths_equal_os(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Returns `true` if `canonical` is a filesystem root or on the current OS's hardcoded system blocklist
+/// (excluding the exact `$HOME` / `%USERPROFILE%` check).
+pub fn is_blocked_system_path(canonical: &Path) -> bool {
+    let normalized = normalize_for_comparison(canonical);
+
+    #[cfg(target_os = "macos")]
+    {
+        is_blocked_macos_path(&normalized)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        is_blocked_linux_path(&normalized)
+    }
+
+    #[cfg(windows)]
+    {
+        match normalized.to_str() {
+            Some(s) => is_blocked_windows_str(s),
+            None => true,
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        is_blocked_linux_path(&normalized)
+    }
+}
+
 /// Returns `true` if `canonical` is on the current OS's safety blocklist or equals the user's home directory.
 pub fn is_blocked_path(canonical: &Path) -> bool {
     let normalized = normalize_for_comparison(canonical);
 
-    #[cfg(target_os = "macos")]
-    if is_blocked_macos_path(&normalized) {
-        return true;
-    }
-
-    #[cfg(target_os = "linux")]
-    if is_blocked_linux_path(&normalized) {
-        return true;
-    }
-
-    #[cfg(windows)]
-    match normalized.to_str() {
-        Some(s) => {
-            if is_blocked_windows_str(s) {
-                return true;
-            }
-        }
-        None => return true,
-    }
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    if is_blocked_linux_path(&normalized) {
+    if is_blocked_system_path(&normalized) {
         return true;
     }
 

@@ -6,8 +6,8 @@ use walkdir::WalkDir;
 
 use crate::cli::DeleteMode;
 use crate::platform::{
-    find_command_in_path, is_blocked_path, normalize_for_comparison, remove_symlink_path,
-    strip_trailing_separators,
+    find_command_in_path, is_blocked_path, is_blocked_system_path, normalize_for_comparison,
+    remove_symlink_path, strip_trailing_separators,
 };
 
 const SECONDS_PER_DAY: u64 = 86_400;
@@ -86,16 +86,21 @@ fn validate_symlink_within(path: &Path, allowed_root: &Path) -> Result<PathBuf, 
         _ => Path::new("."),
     };
     let canonical_parent = canonicalize_checked(parent)?;
-    if is_blocked_path(&canonical_parent) {
+    if is_blocked_system_path(&canonical_parent) {
         return Err(DustError::BlockedPath(canonical_parent));
+    }
+
+    let link_path = canonical_parent.join(file_name);
+    if is_blocked_path(&link_path) {
+        return Err(DustError::BlockedPath(link_path));
     }
 
     let canonical_root = canonicalize_checked(allowed_root)?;
     if !canonical_parent.starts_with(&canonical_root) {
-        return Err(DustError::OutsideHome(canonical_parent.join(file_name)));
+        return Err(DustError::OutsideHome(link_path));
     }
 
-    Ok(canonical_parent.join(file_name))
+    Ok(link_path)
 }
 
 /// Computes the total size in bytes of regular files under `path` without following symlinks.
@@ -465,5 +470,36 @@ mod tests {
         let freed = safe_delete_path_within(&link, DeleteMode::Permanent, home.path()).unwrap();
         assert_eq!(freed, 0);
         assert!(link.symlink_metadata().is_err());
+    }
+
+    #[test]
+    fn validate_symlink_within_allows_direct_child_of_home_and_rejects_blocked_or_outside() {
+        if let Some(home) = dirs::home_dir() {
+            let direct_child = home.join(".dust-symlink-parent-home-check");
+            let validated = validate_symlink_within(&direct_child, &home).unwrap();
+            let canon_home = canonicalize_checked(&home).unwrap();
+            assert_eq!(
+                validated,
+                canon_home.join(".dust-symlink-parent-home-check")
+            );
+
+            if let Some(home_parent) = home.parent() {
+                let err = validate_symlink_within(&home, home_parent).unwrap_err();
+                assert!(matches!(err, DustError::BlockedPath(_)));
+            }
+        }
+
+        let allowed = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_link = outside.path().join("escape_link");
+        let err = validate_symlink_within(&outside_link, allowed.path()).unwrap_err();
+        assert!(matches!(err, DustError::OutsideHome(_)));
+
+        #[cfg(unix)]
+        {
+            let root_child = Path::new("/dust-root-link");
+            let err = validate_symlink_within(root_child, allowed.path()).unwrap_err();
+            assert!(matches!(err, DustError::BlockedPath(_)));
+        }
     }
 }
