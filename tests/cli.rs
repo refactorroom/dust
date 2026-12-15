@@ -11,6 +11,7 @@ fn cli_projects_dry_run_prints_table_and_preserves_artifacts() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env("HOME", tmp.path())
+        .env("USERPROFILE", tmp.path())
         .args(["--projects", tmp.path().to_str().unwrap(), "--dry-run"])
         .output()
         .unwrap();
@@ -40,6 +41,7 @@ fn cli_projects_yes_deletes_artifacts_and_reports_freed() {
 
     let output = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env("HOME", tmp.path())
+        .env("USERPROFILE", tmp.path())
         .args(["--projects", tmp.path().to_str().unwrap(), "--yes"])
         .output()
         .unwrap();
@@ -70,6 +72,7 @@ fn cli_projects_declined_confirmation_preserves_artifacts() {
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env("HOME", tmp.path())
+        .env("USERPROFILE", tmp.path())
         .args(["--projects", tmp.path().to_str().unwrap()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
