@@ -1,6 +1,7 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::{Duration, SystemTime};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime};
 
 use walkdir::WalkDir;
 
@@ -165,6 +166,75 @@ pub fn run_command_capture(program: &str, args: &[&str]) -> Result<String, DustE
         return Err(DustError::CommandFailed(detail));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Runs `program` with `args` and returns its stdout on success, killing and reaping the child if `timeout` elapses.
+pub fn run_command_capture_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, DustError> {
+    let executable = resolve_command_path(program).unwrap_or_else(|| PathBuf::from(program));
+    let mut child = Command::new(&executable)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_handle = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            pipe.read_to_end(&mut buf)?;
+        }
+        Ok(buf)
+    });
+    let stderr_handle = std::thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut buf = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            pipe.read_to_end(&mut buf)?;
+        }
+        Ok(buf)
+    });
+
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break status,
+            None => {
+                let elapsed = start.elapsed();
+                if elapsed >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(DustError::CommandFailed("timed out".to_string()));
+                }
+                let remaining = timeout.saturating_sub(elapsed);
+                std::thread::sleep(remaining.min(Duration::from_millis(25)));
+            }
+        }
+    };
+
+    let stdout = stdout_handle
+        .join()
+        .map_err(|_| DustError::CommandFailed(format!("{program} stdout reader panicked")))??;
+    let stderr = stderr_handle
+        .join()
+        .map_err(|_| DustError::CommandFailed(format!("{program} stderr reader panicked")))??;
+
+    if !status.success() {
+        let stderr_str = String::from_utf8_lossy(&stderr).trim().to_string();
+        let detail = if stderr_str.is_empty() {
+            format!("{program} exited with status {status}")
+        } else {
+            format!("{program} exited with status {status}: {stderr_str}")
+        };
+        return Err(DustError::CommandFailed(detail));
+    }
+
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
 /// Safely deletes or previews `path` within `$HOME` according to `mode`, returning bytes freed (or would-be freed).
@@ -366,6 +436,52 @@ mod tests {
             assert!(command_exists("cmd"));
             let out = run_command_capture("cmd", &["/C", "echo hello"]).unwrap();
             assert_eq!(out.trim(), "hello");
+        }
+    }
+
+    #[test]
+    fn run_command_capture_with_timeout_captures_output_and_kills_stalled_child() {
+        #[cfg(unix)]
+        {
+            let out = run_command_capture_with_timeout(
+                "sh",
+                &["-c", "printf ok"],
+                Duration::from_secs(2),
+            )
+            .unwrap();
+            assert_eq!(out, "ok");
+
+            let err = run_command_capture_with_timeout(
+                "sh",
+                &["-c", "printf nope >&2; exit 2"],
+                Duration::from_secs(2),
+            )
+            .unwrap_err();
+            assert!(matches!(err, DustError::CommandFailed(ref msg) if msg.contains("nope")));
+
+            let start = Instant::now();
+            let timeout_err = run_command_capture_with_timeout(
+                "sh",
+                &["-c", "sleep 5"],
+                Duration::from_millis(100),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(timeout_err, DustError::CommandFailed(ref msg) if msg == "timed out"),
+                "unexpected error: {timeout_err}"
+            );
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "timeout took too long: {:?}",
+                start.elapsed()
+            );
+        }
+        #[cfg(windows)]
+        {
+            let out =
+                run_command_capture_with_timeout("cmd", &["/C", "echo ok"], Duration::from_secs(2))
+                    .unwrap();
+            assert_eq!(out.trim(), "ok");
         }
     }
 

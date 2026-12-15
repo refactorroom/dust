@@ -4,9 +4,9 @@ use crate::cleaners::{
     clean_dirs_with_mode, clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes,
     CleanCategory, CleanResult, Cleaner,
 };
-use crate::DeleteMode;
 use crate::platform::{xdg_cache_home, xdg_data_home};
 use crate::utils::command_exists;
+use crate::DeleteMode;
 
 /// Cleans Linuxbrew download caches via `brew cleanup --prune=all` or direct cache directory cleanup.
 pub struct LinuxbrewCleaner {
@@ -251,23 +251,22 @@ pub struct XdgDevCacheCleaner {
 }
 
 impl XdgDevCacheCleaner {
+    fn default_dirs(home: &std::path::Path) -> Vec<PathBuf> {
+        let cache = xdg_cache_home(home);
+        vec![
+            cache.join("thumbnails"),
+            cache.join("mypy"),
+            cache.join("pre-commit"),
+            cache.join("typescript"),
+            cache.join("node-gyp"),
+        ]
+    }
+
     /// Creates a cleaner targeting known safe dev and thumbnail cache subdirectories under `$XDG_CACHE_HOME`.
+    /// Note: `~/.cache/pip` is owned by `PipCleaner` under `--python` on all platforms.
     pub fn new() -> Self {
         let home = dirs::home_dir();
-        let dirs = match home.as_ref() {
-            Some(h) => {
-                let cache = xdg_cache_home(h);
-                vec![
-                    cache.join("thumbnails"),
-                    cache.join("pip"),
-                    cache.join("mypy"),
-                    cache.join("pre-commit"),
-                    cache.join("typescript"),
-                    cache.join("node-gyp"),
-                ]
-            }
-            None => Vec::new(),
-        };
+        let dirs = home.as_deref().map(Self::default_dirs).unwrap_or_default();
         let allowed_root = home.unwrap_or_default();
         Self { dirs, allowed_root }
     }
@@ -413,15 +412,23 @@ mod tests {
     #[test]
     fn xdg_dev_cache_cleaner_estimates_dry_runs_and_cleans_contents() {
         let home = tempfile::tempdir().unwrap();
+        let default_dirs = XdgDevCacheCleaner::default_dirs(home.path());
+        assert!(
+            !default_dirs
+                .iter()
+                .any(|dir| dir.file_name().is_some_and(|name| name == "pip")),
+            "XdgDevCacheCleaner must not duplicate ~/.cache/pip (owned by PipCleaner)"
+        );
+
         let thumbs = home.path().join(".cache/thumbnails");
-        let pip = home.path().join(".cache/pip");
+        let mypy = home.path().join(".cache/mypy");
         std::fs::create_dir_all(&thumbs).unwrap();
-        std::fs::create_dir_all(&pip).unwrap();
+        std::fs::create_dir_all(&mypy).unwrap();
         std::fs::write(thumbs.join("a.png"), vec![0u8; 512]).unwrap();
-        std::fs::write(pip.join("wheel.whl"), vec![0u8; 256]).unwrap();
+        std::fs::write(mypy.join("cache.json"), vec![0u8; 256]).unwrap();
 
         let xdg = XdgDevCacheCleaner::with_dirs(
-            vec![thumbs.clone(), pip.clone()],
+            vec![thumbs.clone(), mypy.clone()],
             home.path().to_path_buf(),
         );
         assert_eq!(xdg.category(), CleanCategory::System);
@@ -437,9 +444,9 @@ mod tests {
         assert_eq!(freed.status, CleanStatus::Freed);
         assert_eq!(freed.bytes, 768);
         assert!(thumbs.exists());
-        assert!(pip.exists());
+        assert!(mypy.exists());
         assert!(!thumbs.join("a.png").exists());
-        assert!(!pip.join("wheel.whl").exists());
+        assert!(!mypy.join("cache.json").exists());
     }
 
     #[test]

@@ -16,6 +16,7 @@ struct PythonCleanerSpec {
     env_var: Option<&'static str>,
     cache_dir_args: &'static [&'static str],
     clean_args: &'static [&'static str],
+    cache_subdirs: &'static [&'static str],
     fallback: fn(&Path) -> PathBuf,
     skip_reason: &'static str,
 }
@@ -26,6 +27,7 @@ const PIP_SPEC: PythonCleanerSpec = PythonCleanerSpec {
     env_var: Some("PIP_CACHE_DIR"),
     cache_dir_args: &["cache", "dir"],
     clean_args: &["cache", "purge"],
+    cache_subdirs: &[],
     fallback: pip_cache_fallback,
     skip_reason: "pip not installed",
 };
@@ -36,6 +38,7 @@ const UV_SPEC: PythonCleanerSpec = PythonCleanerSpec {
     env_var: Some("UV_CACHE_DIR"),
     cache_dir_args: &["cache", "dir"],
     clean_args: &["cache", "clean"],
+    cache_subdirs: &[],
     fallback: uv_cache_fallback,
     skip_reason: "uv not installed",
 };
@@ -46,15 +49,27 @@ const POETRY_SPEC: PythonCleanerSpec = PythonCleanerSpec {
     env_var: None,
     cache_dir_args: &["config", "cache-dir"],
     clean_args: &["cache", "clear", "--all", "--no-interaction", "."],
+    cache_subdirs: &["cache", "artifacts"],
     fallback: poetry_cache_fallback,
     skip_reason: "poetry not installed",
 };
+
+fn resolve_target_dirs(cache_dir: Option<PathBuf>, subdirs: &[&str]) -> Vec<PathBuf> {
+    let Some(base) = cache_dir else {
+        return Vec::new();
+    };
+    if subdirs.is_empty() {
+        vec![base]
+    } else {
+        subdirs.iter().map(|sub| base.join(sub)).collect()
+    }
+}
 
 #[derive(Debug, Clone)]
 struct PythonCleanerInner {
     spec: &'static PythonCleanerSpec,
     command: Option<&'static str>,
-    cache_dir: Option<PathBuf>,
+    target_dirs: Vec<PathBuf>,
     allowed_root: PathBuf,
 }
 
@@ -82,7 +97,7 @@ impl PythonCleanerInner {
         Self {
             spec,
             command,
-            cache_dir,
+            target_dirs: resolve_target_dirs(cache_dir, spec.cache_subdirs),
             allowed_root: home.unwrap_or_default(),
         }
     }
@@ -97,17 +112,17 @@ impl PythonCleanerInner {
         Self {
             spec,
             command: available.then(|| spec.commands[0]),
-            cache_dir,
+            target_dirs: resolve_target_dirs(cache_dir, spec.cache_subdirs),
             allowed_root,
         }
     }
 
     fn dirs_slice(&self) -> &[PathBuf] {
-        self.cache_dir.as_slice()
+        &self.target_dirs
     }
 
     fn detect(&self) -> bool {
-        self.command.is_some() || self.cache_dir.as_ref().is_some_and(|dir| dir.exists())
+        self.command.is_some() || self.target_dirs.iter().any(|dir| dir.exists())
     }
 
     fn estimate_size(&self) -> u64 {
@@ -259,7 +274,7 @@ impl Cleaner for UvCleaner {
     }
 }
 
-/// Cleans the Poetry package cache (`poetry config cache-dir` or OS-native fallback).
+/// Cleans Poetry's `cache` and `artifacts` subdirectories (`poetry config cache-dir` or OS-native fallback), preserving `virtualenvs`.
 pub struct PoetryCleaner(PythonCleanerInner);
 
 impl PoetryCleaner {
@@ -322,8 +337,15 @@ mod tests {
         let pip_dir = home.path().join("Library/Caches/pip");
         let uv_dir = home.path().join("Library/Caches/uv");
         let poetry_dir = home.path().join("Library/Caches/pypoetry");
+        let poetry_cache = poetry_dir.join("cache");
+        let poetry_artifacts = poetry_dir.join("artifacts");
 
-        for (dir, size) in [(&pip_dir, 400usize), (&uv_dir, 650), (&poetry_dir, 900)] {
+        for (dir, size) in [
+            (&pip_dir, 400usize),
+            (&uv_dir, 650),
+            (&poetry_cache, 500),
+            (&poetry_artifacts, 400),
+        ] {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join("pkg.whl"), vec![0u8; size]).unwrap();
         }
@@ -333,10 +355,14 @@ mod tests {
         let poetry =
             PoetryCleaner::with_config(true, Some(poetry_dir.clone()), home.path().to_path_buf());
 
-        for (cleaner, dir, expected_bytes) in [
-            (&pip as &dyn Cleaner, &pip_dir, 400u64),
-            (&uv as &dyn Cleaner, &uv_dir, 650u64),
-            (&poetry as &dyn Cleaner, &poetry_dir, 900u64),
+        for (cleaner, sample_file, expected_bytes) in [
+            (&pip as &dyn Cleaner, pip_dir.join("pkg.whl"), 400u64),
+            (&uv as &dyn Cleaner, uv_dir.join("pkg.whl"), 650u64),
+            (
+                &poetry as &dyn Cleaner,
+                poetry_cache.join("pkg.whl"),
+                900u64,
+            ),
         ] {
             assert_eq!(cleaner.category(), CleanCategory::Python);
             assert!(cleaner.detect());
@@ -344,8 +370,74 @@ mod tests {
             let res = cleaner.clean(DeleteMode::DryRun);
             assert_eq!(res.status, CleanStatus::DryRun);
             assert_eq!(res.bytes, expected_bytes);
-            assert!(dir.join("pkg.whl").exists());
+            assert!(sample_file.exists());
         }
+        assert!(poetry_artifacts.join("pkg.whl").exists());
+    }
+
+    #[test]
+    fn poetry_cleaner_preserves_virtualenvs_and_targets_only_cache_and_artifacts() {
+        let home = tempfile::tempdir().unwrap();
+        let poetry_dir = home.path().join("Library/Caches/pypoetry");
+        let venv_python = poetry_dir.join("virtualenvs/my-env/bin/python");
+        std::fs::create_dir_all(venv_python.parent().unwrap()).unwrap();
+        std::fs::write(&venv_python, vec![0u8; 2048]).unwrap();
+
+        // With only virtualenvs/ present and CLI absent, PoetryCleaner must not detect or touch anything.
+        let poetry_only_venv =
+            PoetryCleaner::with_config(false, Some(poetry_dir.clone()), home.path().to_path_buf());
+        assert!(!poetry_only_venv.detect());
+        assert_eq!(poetry_only_venv.estimate_size(), 0);
+        assert!(matches!(
+            poetry_only_venv.clean(DeleteMode::DryRun).status,
+            CleanStatus::Skipped(_)
+        ));
+        assert!(matches!(
+            poetry_only_venv.clean(DeleteMode::Permanent).status,
+            CleanStatus::Skipped(_)
+        ));
+        assert!(venv_python.exists());
+
+        // Populate cache/ and artifacts/ alongside virtualenvs/.
+        let cache_dir = poetry_dir.join("cache");
+        let artifacts_dir = poetry_dir.join("artifacts");
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::create_dir_all(&artifacts_dir).unwrap();
+        std::fs::write(cache_dir.join("repo.whl"), vec![0u8; 400]).unwrap();
+        std::fs::write(artifacts_dir.join("pkg.tar.gz"), vec![0u8; 300]).unwrap();
+
+        // Even with CLI available, estimate and dry-run count ONLY cache/ and artifacts/.
+        let poetry_cli =
+            PoetryCleaner::with_config(true, Some(poetry_dir.clone()), home.path().to_path_buf());
+        assert!(poetry_cli.detect());
+        assert_eq!(poetry_cli.estimate_size(), 700);
+        let dry_cli = poetry_cli.clean(DeleteMode::DryRun);
+        assert_eq!(dry_cli.status, CleanStatus::DryRun);
+        assert_eq!(dry_cli.bytes, 700);
+        assert!(venv_python.exists());
+
+        // CLI-absent permanent cleanup removes cache/ and artifacts/ contents while keeping virtualenvs/ intact.
+        let poetry_dir_only =
+            PoetryCleaner::with_config(false, Some(poetry_dir.clone()), home.path().to_path_buf());
+        assert!(poetry_dir_only.detect());
+        assert_eq!(poetry_dir_only.estimate_size(), 700);
+
+        let dry = poetry_dir_only.clean(DeleteMode::DryRun);
+        assert_eq!(dry.status, CleanStatus::DryRun);
+        assert_eq!(dry.bytes, 700);
+        assert!(cache_dir.join("repo.whl").exists());
+        assert!(artifacts_dir.join("pkg.tar.gz").exists());
+        assert!(venv_python.exists());
+
+        let freed = poetry_dir_only.clean(DeleteMode::Permanent);
+        assert_eq!(freed.status, CleanStatus::Freed);
+        assert_eq!(freed.bytes, 700);
+        assert!(cache_dir.exists());
+        assert!(artifacts_dir.exists());
+        assert!(!cache_dir.join("repo.whl").exists());
+        assert!(!artifacts_dir.join("pkg.tar.gz").exists());
+        assert!(venv_python.exists());
+        assert_eq!(std::fs::metadata(&venv_python).unwrap().len(), 2048);
     }
 
     #[test]
@@ -376,14 +468,15 @@ mod tests {
     }
 
     #[test]
-    fn python_cleaners_reject_paths_outside_allowed_root() {
+    fn python_cleaners_reject_paths_outside_allowed_root_and_empty_root() {
         let outside = tempfile::tempdir().unwrap();
         let allowed_root = tempfile::tempdir().unwrap();
 
         let pip_dir = outside.path().join("pip");
         let uv_dir = outside.path().join("uv");
         let poetry_dir = outside.path().join("pypoetry");
-        for dir in [&pip_dir, &uv_dir, &poetry_dir] {
+        let poetry_cache = poetry_dir.join("cache");
+        for dir in [&pip_dir, &uv_dir, &poetry_cache] {
             std::fs::create_dir_all(dir).unwrap();
             std::fs::write(dir.join("cached.whl"), vec![0u8; 64]).unwrap();
         }
@@ -426,28 +519,70 @@ mod tests {
             CleanStatus::Error(_)
         ));
 
+        // Fail closed when allowed_root is empty (e.g. home_dir() unavailable).
+        let pip_empty = PipCleaner::with_config(false, Some(pip_dir.clone()), PathBuf::new());
+        let uv_empty = UvCleaner::with_config(false, Some(uv_dir.clone()), PathBuf::new());
+        let poetry_empty =
+            PoetryCleaner::with_config(false, Some(poetry_dir.clone()), PathBuf::new());
+        assert!(matches!(
+            pip_empty.clean(DeleteMode::Permanent).status,
+            CleanStatus::Error(_)
+        ));
+        assert!(matches!(
+            uv_empty.clean(DeleteMode::Permanent).status,
+            CleanStatus::Error(_)
+        ));
+        assert!(matches!(
+            poetry_empty.clean(DeleteMode::Permanent).status,
+            CleanStatus::Error(_)
+        ));
+
         assert!(pip_dir.join("cached.whl").exists());
         assert!(uv_dir.join("cached.whl").exists());
-        assert!(poetry_dir.join("cached.whl").exists());
+        assert!(poetry_cache.join("cached.whl").exists());
     }
 
     #[test]
     fn python_cleaners_clean_dir_contents_when_cli_unavailable_and_dir_exists() {
         let home = tempfile::tempdir().unwrap();
+        let pip_dir = home.path().join("Library/Caches/pip");
+        let uv_dir = home.path().join("Library/Caches/uv");
         let poetry_dir = home.path().join("Library/Caches/pypoetry");
-        std::fs::create_dir_all(&poetry_dir).unwrap();
-        std::fs::write(poetry_dir.join("artifact.tar.gz"), vec![0u8; 512]).unwrap();
+        let poetry_artifacts = poetry_dir.join("artifacts");
 
+        for (dir, file, size) in [
+            (&pip_dir, "wheel.whl", 256usize),
+            (&uv_dir, "archive.tar.gz", 384),
+            (&poetry_artifacts, "artifact.tar.gz", 512),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join(file), vec![0u8; size]).unwrap();
+        }
+
+        let pip = PipCleaner::with_config(false, Some(pip_dir.clone()), home.path().to_path_buf());
+        let uv = UvCleaner::with_config(false, Some(uv_dir.clone()), home.path().to_path_buf());
         let poetry =
             PoetryCleaner::with_config(false, Some(poetry_dir.clone()), home.path().to_path_buf());
-        assert!(poetry.detect());
-        assert_eq!(poetry.estimate_size(), 512);
 
-        let freed = poetry.clean(DeleteMode::Permanent);
-        assert_eq!(freed.status, CleanStatus::Freed);
-        assert_eq!(freed.bytes, 512);
-        assert!(poetry_dir.exists());
-        assert!(!poetry_dir.join("artifact.tar.gz").exists());
+        for (cleaner, dir, file, expected_bytes) in [
+            (&pip as &dyn Cleaner, &pip_dir, "wheel.whl", 256u64),
+            (&uv as &dyn Cleaner, &uv_dir, "archive.tar.gz", 384u64),
+            (
+                &poetry as &dyn Cleaner,
+                &poetry_artifacts,
+                "artifact.tar.gz",
+                512u64,
+            ),
+        ] {
+            assert!(cleaner.detect());
+            assert_eq!(cleaner.estimate_size(), expected_bytes);
+
+            let freed = cleaner.clean(DeleteMode::Permanent);
+            assert_eq!(freed.status, CleanStatus::Freed);
+            assert_eq!(freed.bytes, expected_bytes);
+            assert!(dir.exists());
+            assert!(!dir.join(file).exists());
+        }
     }
 
     #[test]

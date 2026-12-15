@@ -294,7 +294,7 @@ pub(crate) fn resolve_deno_cache_dir(
     home.map(deno_cache_fallback)
 }
 
-/// Cleans the Bun install cache (`BUN_INSTALL_CACHE_DIR` or `~/.bun/install/cache`) via `bun pm cache rm` or direct directory cleanup.
+/// Cleans the Bun install cache (`BUN_INSTALL_CACHE_DIR` or `~/.bun/install/cache`) via direct directory cleanup.
 pub struct BunCleaner {
     available: bool,
     cache_dir: Option<PathBuf>,
@@ -354,20 +354,13 @@ impl Cleaner for BunCleaner {
             return skipped_result(self.name(), self.category(), "bun not installed");
         }
 
-        let dirs = self.cache_dir.as_slice();
-        if self.available {
-            clean_with_command_or_trash(
-                self.name(),
-                self.category(),
-                dirs,
-                mode,
-                &self.allowed_root,
-                "bun",
-                &["pm", "cache", "rm"],
-            )
-        } else {
-            clean_dirs_with_mode(self.name(), self.category(), dirs, mode, &self.allowed_root)
-        }
+        clean_dirs_with_mode(
+            self.name(),
+            self.category(),
+            self.cache_dir.as_slice(),
+            mode,
+            &self.allowed_root,
+        )
     }
 }
 
@@ -599,6 +592,14 @@ mod tests {
         assert_eq!(dry.bytes, 400);
         assert!(bun_dir.join("pkg.tgz").exists());
 
+        // Direct directory cleanup works even when `bun` is installed and CWD has no package.json.
+        let freed_cli = bun_cli.clean(DeleteMode::Permanent);
+        assert_eq!(freed_cli.status, CleanStatus::Freed);
+        assert_eq!(freed_cli.bytes, 400);
+        assert!(bun_dir.exists());
+        assert!(!bun_dir.join("pkg.tgz").exists());
+
+        std::fs::write(bun_dir.join("pkg.tgz"), vec![0u8; 400]).unwrap();
         let bun_dir_only =
             BunCleaner::with_config(false, Some(bun_dir.clone()), home.path().to_path_buf());
         assert!(bun_dir_only.detect());
@@ -641,6 +642,10 @@ mod tests {
         );
         assert!(matches!(
             bun_outside_cli.clean(DeleteMode::Trash).status,
+            CleanStatus::Error(_)
+        ));
+        assert!(matches!(
+            bun_outside_cli.clean(DeleteMode::Permanent).status,
             CleanStatus::Error(_)
         ));
 

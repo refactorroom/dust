@@ -58,7 +58,7 @@ pub struct Cli {
     #[arg(long, value_name = "PATH")]
     pub projects: Option<PathBuf>,
 
-    /// Include aggressive project build artifacts (.next, .nuxt, dist, build) under --projects
+    /// Include aggressive project build artifacts (.next, .nuxt, dist, build, .turbo, .parcel-cache, .venv, venv) under --projects
     #[arg(long)]
     pub aggressive: bool,
 
@@ -188,10 +188,14 @@ mod tests {
         assert!(help.contains("~/.cargo/registry"));
         assert!(help.contains("npm, pnpm, and yarn"));
         assert!(help.contains("Bun and Deno"));
+        assert!(help.contains("--python"));
         assert!(help.contains("pip, uv, and Poetry"));
+        assert!(help.contains("--docker"));
+        assert!(help.contains("Docker build cache and dangling images"));
+        assert!(help.contains("--jvm"));
         assert!(help.contains("Gradle, Maven, and Flutter pub-cache"));
         assert!(help.contains("Xcode DerivedData, Homebrew, and CocoaPods"));
-        assert!(help.contains(".next, .nuxt, dist, build"));
+        assert!(help.contains(".next, .nuxt, dist, build, .turbo, .parcel-cache, .venv, venv"));
     }
 
     #[test]

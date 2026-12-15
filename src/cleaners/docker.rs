@@ -1,8 +1,11 @@
+use std::time::Duration;
+
 use crate::cleaners::{skipped_result, CleanCategory, CleanResult, CleanStatus, Cleaner};
-use crate::utils::{command_exists, run_command_capture};
+use crate::utils::{command_exists, run_command_capture, run_command_capture_with_timeout};
 use crate::DeleteMode;
 
 const DOCKER_DF_ARGS: &[&str] = &["system", "df", "--format", "{{.Type}}\t{{.Reclaimable}}"];
+const DOCKER_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const TRASH_SKIP_REASON: &str = "Docker caches cannot be moved to Trash; re-run without --trash";
 const UNAVAILABLE_SKIP_REASON: &str = "docker not installed or daemon unavailable";
 
@@ -127,7 +130,7 @@ fn query_docker_df() -> Option<String> {
     if !command_exists("docker") {
         return None;
     }
-    run_command_capture("docker", DOCKER_DF_ARGS).ok()
+    run_command_capture_with_timeout("docker", DOCKER_DF_ARGS, DOCKER_PROBE_TIMEOUT).ok()
 }
 
 pub(crate) fn build_docker_cleaners() -> (DockerBuildCacheCleaner, DockerDanglingImagesCleaner) {

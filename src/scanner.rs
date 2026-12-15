@@ -119,7 +119,7 @@ impl DirSignals {
             "package.json" if is_file() => self.package_json = true,
             "Cargo.toml" if is_file() => self.cargo_toml = true,
             _ if PYTHON_MANIFESTS.contains(&name) && is_file() => self.python_manifest = true,
-            _ if name.ends_with(".py") && is_file() => self.py_file = true,
+            _ if !self.py_file && name.ends_with(".py") && is_file() => self.py_file = true,
             _ => {}
         }
     }
@@ -574,12 +574,45 @@ mod tests {
 
     #[test]
     fn older_than_skips_python_and_modern_js_artifact_dirs() {
-        for dir_name in ["__pycache__", ".venv", "venv", ".turbo", ".parcel-cache"] {
-            assert!(
-                SKIP_MTIME_DIRS.contains(&dir_name),
-                "SKIP_MTIME_DIRS missing {dir_name}"
-            );
+        let root = tempfile::tempdir().unwrap();
+        let proj = root.path().join("polyglot-app");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::write(proj.join("pyproject.toml"), "[project]\nname = 'demo'\n").unwrap();
+        std::fs::write(proj.join("package.json"), "{}").unwrap();
+
+        let artifact_dirs = ["__pycache__", ".venv", "venv", ".turbo", ".parcel-cache"];
+        for dir_name in artifact_dirs {
+            std::fs::create_dir_all(proj.join(dir_name)).unwrap();
         }
+
+        let before = crate::utils::latest_mtime(&proj, SKIP_MTIME_DIRS).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        // Modifying files inside Python and modern JS artifact dirs must NOT bump project mtime.
+        for dir_name in artifact_dirs {
+            std::fs::write(proj.join(dir_name).join("fresh.bin"), vec![0u8; 64]).unwrap();
+        }
+
+        let after_skipped = crate::utils::latest_mtime(&proj, SKIP_MTIME_DIRS).unwrap();
+        assert_eq!(after_skipped, before);
+
+        let after_unskipped = crate::utils::latest_mtime(&proj, &[]).unwrap();
+        assert!(after_unskipped > before);
+
+        // Behavioral scan_projects check: 0-day threshold includes all 5 artifacts, 1-day filters them out.
+        let matched = scan_projects(&ScanConfig {
+            root: root.path().to_path_buf(),
+            aggressive: true,
+            older_than_days: Some(0),
+        });
+        assert_eq!(matched.len(), 5);
+
+        let filtered = scan_projects(&ScanConfig {
+            root: root.path().to_path_buf(),
+            aggressive: true,
+            older_than_days: Some(1),
+        });
+        assert!(filtered.is_empty());
     }
 
     #[test]
