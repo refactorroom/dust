@@ -159,7 +159,7 @@ fn desktop_filters_by_name_and_rejects_unconfirmed_changes() {
 #[test]
 fn unsupported_macos_is_explicit() {
     let tmp = create_home_tempdir();
-    for flag in ["--system", "--macos"] {
+    for flag in ["--system", "--macos", "--python", "--docker", "--jvm"] {
         let output = Command::new(env!("CARGO_BIN_EXE_dust"))
             .env("HOME", tmp.path())
             .env("USERPROFILE", tmp.path())

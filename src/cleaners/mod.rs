@@ -6,12 +6,15 @@ use crate::utils::{
 };
 use crate::{Caches, DeleteMode};
 
+mod docker;
 mod go;
+mod jvm;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod node;
+mod python;
 mod rust;
 pub(crate) use rust::CACHE_SUBDIRS;
 #[cfg(target_os = "windows")]
@@ -26,6 +29,12 @@ pub enum CleanCategory {
     Rust,
     /// Node package manager caches.
     Node,
+    /// Python package manager caches.
+    Python,
+    /// Docker build cache and dangling images.
+    Docker,
+    /// JVM and mobile package caches.
+    Jvm,
     /// OS-native developer caches.
     System,
     /// Project build artifacts.
@@ -38,6 +47,9 @@ impl fmt::Display for CleanCategory {
             CleanCategory::Go => write!(f, "Go"),
             CleanCategory::Rust => write!(f, "Rust"),
             CleanCategory::Node => write!(f, "Node"),
+            CleanCategory::Python => write!(f, "Python"),
+            CleanCategory::Docker => write!(f, "Docker"),
+            CleanCategory::Jvm => write!(f, "JVM"),
             CleanCategory::System => {
                 #[cfg(target_os = "macos")]
                 {
@@ -109,6 +121,23 @@ pub fn build_cleaners(caches: Caches) -> Vec<Box<dyn Cleaner>> {
         cleaners.push(Box::new(node::NpmCleaner::new()));
         cleaners.push(Box::new(node::PnpmCleaner::new()));
         cleaners.push(Box::new(node::YarnCleaner::new()));
+        cleaners.push(Box::new(node::BunCleaner::new()));
+        cleaners.push(Box::new(node::DenoCleaner::new()));
+    }
+    if caches.python {
+        cleaners.push(Box::new(python::PipCleaner::new()));
+        cleaners.push(Box::new(python::UvCleaner::new()));
+        cleaners.push(Box::new(python::PoetryCleaner::new()));
+    }
+    if caches.docker {
+        let (build_cache, dangling_images) = docker::build_docker_cleaners();
+        cleaners.push(Box::new(build_cache));
+        cleaners.push(Box::new(dangling_images));
+    }
+    if caches.jvm {
+        cleaners.push(Box::new(jvm::GradleCleaner::new()));
+        cleaners.push(Box::new(jvm::MavenCleaner::new()));
+        cleaners.push(Box::new(jvm::FlutterPubCacheCleaner::new()));
     }
     if caches.system {
         #[cfg(target_os = "macos")]
@@ -271,6 +300,9 @@ mod tests {
         assert_eq!(CleanCategory::Go.to_string(), "Go");
         assert_eq!(CleanCategory::Rust.to_string(), "Rust");
         assert_eq!(CleanCategory::Node.to_string(), "Node");
+        assert_eq!(CleanCategory::Python.to_string(), "Python");
+        assert_eq!(CleanCategory::Docker.to_string(), "Docker");
+        assert_eq!(CleanCategory::Jvm.to_string(), "JVM");
         #[cfg(target_os = "macos")]
         assert_eq!(CleanCategory::System.to_string(), "macOS");
         #[cfg(target_os = "linux")]
@@ -304,10 +336,35 @@ mod tests {
             node: true,
             ..Caches::default()
         });
-        assert_eq!(only_node.len(), 3);
+        assert_eq!(only_node.len(), 5);
         assert!(only_node
             .iter()
             .all(|c| c.category() == CleanCategory::Node));
+
+        let only_python = build_cleaners(Caches {
+            python: true,
+            ..Caches::default()
+        });
+        assert_eq!(only_python.len(), 3);
+        assert!(only_python
+            .iter()
+            .all(|c| c.category() == CleanCategory::Python));
+
+        let only_docker = build_cleaners(Caches {
+            docker: true,
+            ..Caches::default()
+        });
+        assert_eq!(only_docker.len(), 2);
+        assert!(only_docker
+            .iter()
+            .all(|c| c.category() == CleanCategory::Docker));
+
+        let only_jvm = build_cleaners(Caches {
+            jvm: true,
+            ..Caches::default()
+        });
+        assert_eq!(only_jvm.len(), 3);
+        assert!(only_jvm.iter().all(|c| c.category() == CleanCategory::Jvm));
 
         #[cfg(target_os = "macos")]
         let expected_system_count = 3;
@@ -328,13 +385,30 @@ mod tests {
             .all(|c| c.category() == CleanCategory::System));
 
         let all = build_cleaners(Caches::ALL);
-        assert_eq!(all.len(), if cfg!(target_os = "macos") { 8 } else { 5 });
+        assert_eq!(
+            all.len(),
+            if cfg!(target_os = "macos") {
+                15 + expected_system_count
+            } else {
+                15
+            }
+        );
         assert_eq!(all[0].category(), CleanCategory::Go);
         assert_eq!(all[1].category(), CleanCategory::Rust);
         assert_eq!(all[2].category(), CleanCategory::Node);
         assert_eq!(all[3].category(), CleanCategory::Node);
         assert_eq!(all[4].category(), CleanCategory::Node);
-        assert!(all[5..]
+        assert_eq!(all[5].category(), CleanCategory::Node);
+        assert_eq!(all[6].category(), CleanCategory::Node);
+        assert_eq!(all[7].category(), CleanCategory::Python);
+        assert_eq!(all[8].category(), CleanCategory::Python);
+        assert_eq!(all[9].category(), CleanCategory::Python);
+        assert_eq!(all[10].category(), CleanCategory::Docker);
+        assert_eq!(all[11].category(), CleanCategory::Docker);
+        assert_eq!(all[12].category(), CleanCategory::Jvm);
+        assert_eq!(all[13].category(), CleanCategory::Jvm);
+        assert_eq!(all[14].category(), CleanCategory::Jvm);
+        assert!(all[15..]
             .iter()
             .all(|c| c.category() == CleanCategory::System));
     }

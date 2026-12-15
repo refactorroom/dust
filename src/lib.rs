@@ -47,6 +47,12 @@ pub struct Caches {
     pub rust: bool,
     /// JavaScript package manager caches.
     pub node: bool,
+    /// Python package manager caches (pip, uv, and Poetry).
+    pub python: bool,
+    /// Docker build cache and dangling images.
+    pub docker: bool,
+    /// JVM and mobile package caches (Gradle, Maven, and Flutter pub-cache).
+    pub jvm: bool,
     /// OS-native developer caches (macOS, Linux, or Windows).
     pub system: bool,
 }
@@ -57,6 +63,9 @@ impl Caches {
         go: true,
         rust: true,
         node: true,
+        python: true,
+        docker: true,
+        jvm: true,
         system: cfg!(target_os = "macos"),
     };
 }

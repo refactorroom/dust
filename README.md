@@ -137,7 +137,8 @@ A category flag or `--projects` runs a report without opening the checklist. Use
 ```sh
 dust --all -n
 dust --go --rust -n
-dust --node --system -n
+dust --node --python --docker --jvm -n
+dust --system -n
 dust --projects ~/Workspaces --aggressive -n
 ```
 
@@ -154,21 +155,24 @@ The age filter uses the latest modification time in each project, skipping `.git
 
 ## What dust scans
 
-`--all` selects Go, Rust, Node and macOS. The macOS category is omitted on other hosts, where an explicit `--macos` returns an unsupported error. Linux and Windows system cleanup requires explicit `--system`. Project scans always require `--projects PATH`.
+`--all` selects Go, Rust, Node, Python, Docker, JVM, and macOS. The macOS category is omitted on other hosts, where an explicit `--macos` returns an unsupported error. Linux and Windows system cleanup requires explicit `--system`. Project scans always require `--projects PATH`.
 
 | Flag | Targets |
 | --- | --- |
 | `--go` | Go build and module caches from `go env`, with OS-native fallbacks (`~/Library/Caches/go-build` on macOS, `$XDG_CACHE_HOME/go-build` on Linux, `%LocalAppData%\go-build` on Windows, and `~/go/pkg/mod`) |
 | `--rust` | `registry/cache`, `registry/src`, `git/checkouts` and `git/db` under `$CARGO_HOME` or `~/.cargo`. Installed binaries are preserved. |
-| `--node` | npm cache, pnpm store, and Yarn cache with OS-native fallbacks |
-| `--macos` | Homebrew, Xcode DerivedData and CocoaPods on macOS only |
+| `--node` | npm cache, pnpm store, Yarn cache, Bun install cache (`BUN_INSTALL_CACHE_DIR` or `~/.bun/install/cache`), and Deno cache (`DENO_DIR` or OS-native cache dir) with OS-native fallbacks |
+| `--python` | pip cache (`PIP_CACHE_DIR`, `pip cache dir`, or OS-native fallback), uv cache (`UV_CACHE_DIR`, `uv cache dir`, or OS-native fallback), and Poetry cache (`cache` and `artifacts` under `poetry config cache-dir` or OS-native fallback, preserving `virtualenvs`) |
+| `--docker` | Docker build cache (`docker builder prune -f`) and dangling images (`docker image prune -f`) measured via `docker system df`. Skipped when `--trash` is enabled. |
+| `--jvm` | Gradle caches (`GRADLE_USER_HOME/caches` or `~/.gradle/caches`, preserving `gradle.properties`), Maven local repository (`~/.m2/repository`, preserving `settings.xml`), and Flutter/Dart pub-cache (`PUB_CACHE` or `~/.pub-cache` / `%LocalAppData%\Pub\Cache`) |
+| `--macos` | Homebrew, Xcode DerivedData, and CocoaPods on macOS only |
 | `--system` | **macOS**: Xcode DerivedData, Homebrew, CocoaPods. **Linux**: Linuxbrew, Flatpak (`--user --unused`), XDG dev & thumbnail caches. **Windows**: NuGet, Scoop, Chocolatey, WinGet. |
-| `--projects PATH` | `target` beside `Cargo.toml` and `node_modules` beside `package.json` |
-| `--projects PATH --aggressive` | Also includes `.next`, `.nuxt`, `dist` and `build` beside `package.json` |
+| `--projects PATH` | `target` beside `Cargo.toml`, `node_modules` beside `package.json`, and `__pycache__` beside a `.py` file or Python manifest (`pyproject.toml`, `requirements.txt`, `setup.py`, `Pipfile`) |
+| `--projects PATH --aggressive` | Also includes `.next`, `.nuxt`, `.turbo`, `.parcel-cache`, `dist`, and `build` beside `package.json`, plus `.venv` and `venv` beside a Python manifest (`pyproject.toml`, `requirements.txt`, `setup.py`, `Pipfile`) |
 
 Review aggressive matches carefully. A directory name and a nearby manifest cannot tell you whether the contents can be rebuilt.
 
-Project scans skip symlinks. For direct filesystem cleanup, dust enforces OS-specific safety blocklists (`/` and `/System`, `/Applications`, `/usr` on macOS; `/`, `/usr`, `/etc`, `/var`, `/boot`, `/bin`, `/sbin`, `/lib`, `/proc`, `/sys` on Linux; drive roots and `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)`, `C:\ProgramData` on Windows) and refuses the home directory itself. Permanent cleanup can also invoke external tools such as npm, Homebrew, Flatpak, or Scoop, which use their own settings.
+Project scans skip symlinks. For direct filesystem cleanup, dust enforces OS-specific safety blocklists (`/` and `/System`, `/Applications`, `/usr` on macOS; `/`, `/usr`, `/etc`, `/var`, `/boot`, `/bin`, `/sbin`, `/lib`, `/proc`, `/sys` on Linux; drive roots and `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)`, `C:\ProgramData` on Windows) and refuses the home directory itself. Permanent cleanup can also invoke external tools such as npm, pip, uv, Poetry, Docker, Homebrew, Flatpak, or Scoop, which use their own settings.
 
 ## Development
 

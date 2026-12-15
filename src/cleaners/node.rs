@@ -1,9 +1,11 @@
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::cleaners::{
-    clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes, CleanCategory,
-    CleanResult, Cleaner,
+    clean_dirs_with_mode, clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes,
+    CleanCategory, CleanResult, Cleaner,
 };
+use crate::platform::{bun_cache_fallback, deno_cache_fallback};
 use crate::utils::command_exists;
 use crate::DeleteMode;
 
@@ -273,6 +275,162 @@ impl Cleaner for YarnCleaner {
     }
 }
 
+pub(crate) fn resolve_bun_cache_dir(
+    env_override: Option<&OsStr>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = env_override.filter(|v| !v.is_empty()).map(PathBuf::from) {
+        return Some(dir);
+    }
+    home.map(bun_cache_fallback)
+}
+
+pub(crate) fn resolve_deno_cache_dir(
+    env_override: Option<&OsStr>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(dir) = env_override.filter(|v| !v.is_empty()).map(PathBuf::from) {
+        return Some(dir);
+    }
+    home.map(deno_cache_fallback)
+}
+
+/// Cleans the Bun install cache (`BUN_INSTALL_CACHE_DIR` or `~/.bun/install/cache`) via direct directory cleanup.
+pub struct BunCleaner {
+    available: bool,
+    cache_dir: Option<PathBuf>,
+    allowed_root: PathBuf,
+}
+
+impl BunCleaner {
+    /// Creates a cleaner by detecting `bun` on `PATH` and resolving `BUN_INSTALL_CACHE_DIR` or `~/.bun/install/cache`.
+    pub fn new() -> Self {
+        let available = command_exists("bun");
+        let home = dirs::home_dir();
+        let env_override = std::env::var_os("BUN_INSTALL_CACHE_DIR");
+        let cache_dir = resolve_bun_cache_dir(env_override.as_deref(), home.as_deref());
+        Self {
+            available,
+            cache_dir,
+            allowed_root: home.unwrap_or_default(),
+        }
+    }
+
+    /// Creates a cleaner with explicit availability, cache directory, and safety root (used in tests).
+    #[cfg(test)]
+    pub fn with_config(available: bool, cache_dir: Option<PathBuf>, allowed_root: PathBuf) -> Self {
+        Self {
+            available,
+            cache_dir,
+            allowed_root,
+        }
+    }
+}
+
+impl Default for BunCleaner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Cleaner for BunCleaner {
+    fn name(&self) -> &str {
+        "Bun Cache"
+    }
+
+    fn category(&self) -> CleanCategory {
+        CleanCategory::Node
+    }
+
+    fn detect(&self) -> bool {
+        self.available || self.cache_dir.as_ref().is_some_and(|dir| dir.exists())
+    }
+
+    fn estimate_size(&self) -> u64 {
+        sum_existing_dir_sizes(self.cache_dir.as_slice())
+    }
+
+    fn clean(&self, mode: DeleteMode) -> CleanResult {
+        if !self.detect() {
+            return skipped_result(self.name(), self.category(), "bun not installed");
+        }
+
+        clean_dirs_with_mode(
+            self.name(),
+            self.category(),
+            self.cache_dir.as_slice(),
+            mode,
+            &self.allowed_root,
+        )
+    }
+}
+
+/// Cleans the Deno module and compilation cache (`DENO_DIR` or OS-native cache directory).
+pub struct DenoCleaner {
+    cache_dir: Option<PathBuf>,
+    allowed_root: PathBuf,
+}
+
+impl DenoCleaner {
+    /// Creates a cleaner targeting `DENO_DIR` or the OS-native Deno cache directory within `$HOME`.
+    pub fn new() -> Self {
+        let home = dirs::home_dir();
+        let env_override = std::env::var_os("DENO_DIR");
+        let cache_dir = resolve_deno_cache_dir(env_override.as_deref(), home.as_deref());
+        Self {
+            cache_dir,
+            allowed_root: home.unwrap_or_default(),
+        }
+    }
+
+    /// Creates a cleaner with explicit cache directory and safety root (used in tests).
+    #[cfg(test)]
+    pub fn with_config(cache_dir: Option<PathBuf>, allowed_root: PathBuf) -> Self {
+        Self {
+            cache_dir,
+            allowed_root,
+        }
+    }
+}
+
+impl Default for DenoCleaner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Cleaner for DenoCleaner {
+    fn name(&self) -> &str {
+        "Deno Cache"
+    }
+
+    fn category(&self) -> CleanCategory {
+        CleanCategory::Node
+    }
+
+    fn detect(&self) -> bool {
+        self.cache_dir.as_ref().is_some_and(|dir| dir.exists())
+    }
+
+    fn estimate_size(&self) -> u64 {
+        sum_existing_dir_sizes(self.cache_dir.as_slice())
+    }
+
+    fn clean(&self, mode: DeleteMode) -> CleanResult {
+        if !self.detect() {
+            return skipped_result(self.name(), self.category(), "Deno cache not found");
+        }
+
+        clean_dirs_with_mode(
+            self.name(),
+            self.category(),
+            self.cache_dir.as_slice(),
+            mode,
+            &self.allowed_root,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,5 +574,196 @@ mod tests {
         assert!(npm_dir.join("item.tgz").exists());
         assert!(pnpm_dir.join("item.tgz").exists());
         assert!(yarn_dir.join("item.tgz").exists());
+    }
+
+    #[test]
+    fn bun_cleaner_respects_dry_run_skip_cli_absent_and_boundary() {
+        let home = tempfile::tempdir().unwrap();
+        let bun_dir = home.path().join(".bun/install/cache");
+        std::fs::create_dir_all(&bun_dir).unwrap();
+        std::fs::write(bun_dir.join("pkg.tgz"), vec![0u8; 400]).unwrap();
+
+        let bun_cli =
+            BunCleaner::with_config(true, Some(bun_dir.clone()), home.path().to_path_buf());
+        assert_eq!(bun_cli.category(), CleanCategory::Node);
+        assert!(bun_cli.detect());
+        assert_eq!(bun_cli.estimate_size(), 400);
+        let dry = bun_cli.clean(DeleteMode::DryRun);
+        assert_eq!(dry.status, CleanStatus::DryRun);
+        assert_eq!(dry.bytes, 400);
+        assert!(bun_dir.join("pkg.tgz").exists());
+
+        // Direct directory cleanup works even when `bun` is installed and CWD has no package.json.
+        let freed_cli = bun_cli.clean(DeleteMode::Permanent);
+        assert_eq!(freed_cli.status, CleanStatus::Freed);
+        assert_eq!(freed_cli.bytes, 400);
+        assert!(bun_dir.exists());
+        assert!(!bun_dir.join("pkg.tgz").exists());
+
+        std::fs::write(bun_dir.join("pkg.tgz"), vec![0u8; 400]).unwrap();
+        let bun_dir_only =
+            BunCleaner::with_config(false, Some(bun_dir.clone()), home.path().to_path_buf());
+        assert!(bun_dir_only.detect());
+        assert_eq!(bun_dir_only.estimate_size(), 400);
+        let dry_no_cli = bun_dir_only.clean(DeleteMode::DryRun);
+        assert_eq!(dry_no_cli.status, CleanStatus::DryRun);
+        assert_eq!(dry_no_cli.bytes, 400);
+        let freed = bun_dir_only.clean(DeleteMode::Permanent);
+        assert_eq!(freed.status, CleanStatus::Freed);
+        assert_eq!(freed.bytes, 400);
+        assert!(bun_dir.exists());
+        assert!(!bun_dir.join("pkg.tgz").exists());
+
+        let bun_missing = BunCleaner::with_config(
+            false,
+            Some(home.path().join("missing-bun")),
+            home.path().to_path_buf(),
+        );
+        assert!(!bun_missing.detect());
+        assert_eq!(bun_missing.estimate_size(), 0);
+        assert!(matches!(
+            bun_missing.clean(DeleteMode::DryRun).status,
+            CleanStatus::Skipped(_)
+        ));
+        assert!(matches!(
+            bun_missing.clean(DeleteMode::Permanent).status,
+            CleanStatus::Skipped(_)
+        ));
+
+        let outside = tempfile::tempdir().unwrap();
+        let allowed_root = tempfile::tempdir().unwrap();
+        let outside_bun = outside.path().join(".bun/install/cache");
+        std::fs::create_dir_all(&outside_bun).unwrap();
+        std::fs::write(outside_bun.join("item.tgz"), vec![0u8; 64]).unwrap();
+
+        let bun_outside_cli = BunCleaner::with_config(
+            true,
+            Some(outside_bun.clone()),
+            allowed_root.path().to_path_buf(),
+        );
+        assert!(matches!(
+            bun_outside_cli.clean(DeleteMode::Trash).status,
+            CleanStatus::Error(_)
+        ));
+        assert!(matches!(
+            bun_outside_cli.clean(DeleteMode::Permanent).status,
+            CleanStatus::Error(_)
+        ));
+
+        let bun_outside_dir_only = BunCleaner::with_config(
+            false,
+            Some(outside_bun.clone()),
+            allowed_root.path().to_path_buf(),
+        );
+        assert!(matches!(
+            bun_outside_dir_only.clean(DeleteMode::Permanent).status,
+            CleanStatus::Error(_)
+        ));
+
+        let bun_empty_root =
+            BunCleaner::with_config(true, Some(outside_bun.clone()), PathBuf::new());
+        assert!(matches!(
+            bun_empty_root.clean(DeleteMode::Trash).status,
+            CleanStatus::Error(_)
+        ));
+        assert!(outside_bun.join("item.tgz").exists());
+    }
+
+    #[test]
+    fn deno_cleaner_respects_dry_run_clean_skip_and_boundary() {
+        let home = tempfile::tempdir().unwrap();
+        let deno_dir = home.path().join("Library/Caches/deno");
+        std::fs::create_dir_all(&deno_dir).unwrap();
+        std::fs::write(deno_dir.join("dep.js"), vec![0u8; 640]).unwrap();
+
+        let deno = DenoCleaner::with_config(Some(deno_dir.clone()), home.path().to_path_buf());
+        assert_eq!(deno.category(), CleanCategory::Node);
+        assert!(deno.detect());
+        assert_eq!(deno.estimate_size(), 640);
+
+        let dry = deno.clean(DeleteMode::DryRun);
+        assert_eq!(dry.status, CleanStatus::DryRun);
+        assert_eq!(dry.bytes, 640);
+        assert!(deno_dir.join("dep.js").exists());
+
+        let freed = deno.clean(DeleteMode::Permanent);
+        assert_eq!(freed.status, CleanStatus::Freed);
+        assert_eq!(freed.bytes, 640);
+        assert!(deno_dir.exists());
+        assert_eq!(deno.estimate_size(), 0);
+
+        let deno_missing = DenoCleaner::with_config(
+            Some(home.path().join("missing-deno")),
+            home.path().to_path_buf(),
+        );
+        assert!(!deno_missing.detect());
+        assert_eq!(deno_missing.estimate_size(), 0);
+        assert!(matches!(
+            deno_missing.clean(DeleteMode::DryRun).status,
+            CleanStatus::Skipped(_)
+        ));
+        assert!(matches!(
+            deno_missing.clean(DeleteMode::Permanent).status,
+            CleanStatus::Skipped(_)
+        ));
+
+        let outside = tempfile::tempdir().unwrap();
+        let allowed_root = tempfile::tempdir().unwrap();
+        let outside_deno = outside.path().join("deno");
+        std::fs::create_dir_all(&outside_deno).unwrap();
+        std::fs::write(outside_deno.join("dep.js"), vec![0u8; 64]).unwrap();
+
+        let deno_outside = DenoCleaner::with_config(
+            Some(outside_deno.clone()),
+            allowed_root.path().to_path_buf(),
+        );
+        assert!(matches!(
+            deno_outside.clean(DeleteMode::Permanent).status,
+            CleanStatus::Error(_)
+        ));
+        assert!(matches!(
+            deno_outside.clean(DeleteMode::Trash).status,
+            CleanStatus::Error(_)
+        ));
+
+        let deno_empty_root = DenoCleaner::with_config(Some(outside_deno.clone()), PathBuf::new());
+        assert!(matches!(
+            deno_empty_root.clean(DeleteMode::Permanent).status,
+            CleanStatus::Error(_)
+        ));
+        assert!(outside_deno.join("dep.js").exists());
+    }
+
+    #[test]
+    fn resolve_bun_and_deno_cache_dirs_prefer_env_then_fallback() {
+        let home = Path::new("/Users/tester");
+
+        assert_eq!(
+            resolve_bun_cache_dir(Some(std::ffi::OsStr::new("/custom/bun")), Some(home)),
+            Some(PathBuf::from("/custom/bun"))
+        );
+        assert_eq!(
+            resolve_bun_cache_dir(Some(std::ffi::OsStr::new("")), Some(home)),
+            Some(crate::platform::bun_cache_fallback(home))
+        );
+        assert_eq!(
+            resolve_bun_cache_dir(None, Some(home)),
+            Some(crate::platform::bun_cache_fallback(home))
+        );
+        assert_eq!(resolve_bun_cache_dir(None, None), None);
+
+        assert_eq!(
+            resolve_deno_cache_dir(Some(std::ffi::OsStr::new("/custom/deno")), Some(home)),
+            Some(PathBuf::from("/custom/deno"))
+        );
+        assert_eq!(
+            resolve_deno_cache_dir(Some(std::ffi::OsStr::new("")), Some(home)),
+            Some(crate::platform::deno_cache_fallback(home))
+        );
+        assert_eq!(
+            resolve_deno_cache_dir(None, Some(home)),
+            Some(crate::platform::deno_cache_fallback(home))
+        );
+        assert_eq!(resolve_deno_cache_dir(None, None), None);
     }
 }

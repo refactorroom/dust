@@ -424,6 +424,103 @@ pub fn yarn_cache_fallback(home: &Path) -> PathBuf {
     }
 }
 
+/// Returns the platform-appropriate fallback pip cache directory.
+pub fn pip_cache_fallback(home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library").join("Caches").join("pip")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        xdg_cache_home(home).join("pip")
+    }
+    #[cfg(windows)]
+    {
+        windows_local_app_data(home).join("pip").join("Cache")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        home.join(".cache").join("pip")
+    }
+}
+
+/// Returns the platform-appropriate fallback uv cache directory.
+pub fn uv_cache_fallback(home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library").join("Caches").join("uv")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        xdg_cache_home(home).join("uv")
+    }
+    #[cfg(windows)]
+    {
+        windows_local_app_data(home).join("uv").join("cache")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        home.join(".cache").join("uv")
+    }
+}
+
+/// Returns the platform-appropriate fallback Poetry cache directory.
+pub fn poetry_cache_fallback(home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library").join("Caches").join("pypoetry")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        xdg_cache_home(home).join("pypoetry")
+    }
+    #[cfg(windows)]
+    {
+        windows_local_app_data(home).join("pypoetry").join("Cache")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        home.join(".cache").join("pypoetry")
+    }
+}
+
+/// Returns the platform-appropriate fallback Flutter/Dart pub-cache directory.
+pub fn pub_cache_fallback(home: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        windows_local_app_data(home).join("Pub").join("Cache")
+    }
+    #[cfg(not(windows))]
+    {
+        home.join(".pub-cache")
+    }
+}
+
+/// Returns the platform-appropriate fallback Bun install cache directory.
+pub fn bun_cache_fallback(home: &Path) -> PathBuf {
+    home.join(".bun").join("install").join("cache")
+}
+
+/// Returns the platform-appropriate fallback Deno cache directory (`DENO_DIR`).
+pub fn deno_cache_fallback(home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library").join("Caches").join("deno")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        xdg_cache_home(home).join("deno")
+    }
+    #[cfg(windows)]
+    {
+        windows_local_app_data(home).join("deno")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        home.join(".cache").join("deno")
+    }
+}
+
 #[cfg(test)]
 pub mod test_helpers {
     use std::path::Path;
@@ -575,6 +672,24 @@ mod tests {
         assert!(pnpm_store_fallback(home).ends_with("store"));
         assert!(!npm_cache_fallback(home).as_os_str().is_empty());
         assert!(!yarn_cache_fallback(home).as_os_str().is_empty());
+        assert!(pip_cache_fallback(home)
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("pip")
+                || n.to_string_lossy().eq_ignore_ascii_case("Cache")));
+        assert!(uv_cache_fallback(home)
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("uv")
+                || n.to_string_lossy().eq_ignore_ascii_case("cache")));
+        assert!(poetry_cache_fallback(home)
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("pypoetry")
+                || n.to_string_lossy().eq_ignore_ascii_case("Cache")));
+        assert!(pub_cache_fallback(home)
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(".pub-cache")
+                || n.to_string_lossy().eq_ignore_ascii_case("Cache")));
+        assert!(bun_cache_fallback(home).ends_with("cache"));
+        assert!(deno_cache_fallback(home).ends_with("deno"));
     }
 
     #[test]
