@@ -27,9 +27,10 @@ mod scanner;
 mod utils;
 mod walk;
 
-use cleaners::{clean_project_path, Cleaner};
+use cleaners::{clean_project_path, Cleaner, CustomCacheCleaner};
 pub use cleaners::{CleanCategory, CleanResult, CleanStatus};
 pub use scanner::ScanConfig;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 /// Controls how matched cache paths are handled during cleaning.
@@ -127,8 +128,41 @@ impl Plan {
     /// Discover requested caches and optional project artifacts without deleting anything.
     #[must_use]
     pub fn scan(caches: Caches, projects: Option<&ScanConfig>) -> Self {
+        let project_slice = projects.map(std::slice::from_ref).unwrap_or(&[]);
+        Self::scan_with_config(caches, &[], project_slice)
+    }
+
+    /// Discover requested caches, custom user caches, and project artifacts across one or more roots.
+    #[must_use]
+    pub fn scan_with_config(
+        caches: Caches,
+        custom_caches: &[CustomCacheConfig],
+        projects: &[ScanConfig],
+    ) -> Self {
         let mut plan = Self::default();
-        for cleaner in cleaners::build_cleaners(caches) {
+        let mut all_cleaners = cleaners::build_cleaners(caches);
+
+        if !custom_caches.is_empty() {
+            if let Some(home) = dirs::home_dir() {
+                for custom in custom_caches {
+                    all_cleaners.push(Box::new(CustomCacheCleaner::new(
+                        custom.name.clone(),
+                        custom.path.clone(),
+                        home.clone(),
+                    )));
+                }
+            } else {
+                for custom in custom_caches {
+                    plan.skipped.push(cleaners::skipped_result(
+                        &custom.name,
+                        CleanCategory::Custom,
+                        "home directory unavailable",
+                    ));
+                }
+            }
+        }
+
+        for cleaner in all_cleaners {
             if cleaner.detect() {
                 plan.targets.push(Target {
                     label: cleaner.name().to_owned(),
@@ -144,21 +178,40 @@ impl Plan {
                 ));
             }
         }
-        if let Some(config) = projects {
-            plan.targets
-                .extend(scanner::scan_projects(config).into_iter().map(|artifact| {
-                    let path = artifact.path;
-                    Target {
-                        label: path
-                            .strip_prefix(&config.root)
-                            .unwrap_or(&path)
-                            .display()
-                            .to_string(),
-                        category: CleanCategory::Project,
-                        size: artifact.size,
-                        action: Action::Project(path),
+
+        let multi_root = projects.len() > 1;
+        let mut seen_artifacts = HashSet::new();
+        for config in projects {
+            if !config.root.exists() {
+                continue;
+            }
+            for artifact in scanner::scan_projects(config) {
+                let path = artifact.path;
+                let dedup_key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                if !seen_artifacts.insert(dedup_key) {
+                    continue;
+                }
+                let label = if multi_root {
+                    match (config.root.file_name(), path.strip_prefix(&config.root)) {
+                        (Some(root_name), Ok(rel)) => {
+                            PathBuf::from(root_name).join(rel).display().to_string()
+                        }
+                        (_, Ok(rel)) => rel.display().to_string(),
+                        _ => path.display().to_string(),
                     }
-                }));
+                } else {
+                    path.strip_prefix(&config.root)
+                        .unwrap_or(&path)
+                        .display()
+                        .to_string()
+                };
+                plan.targets.push(Target {
+                    label,
+                    category: CleanCategory::Project,
+                    size: artifact.size,
+                    action: Action::Project(path),
+                });
+            }
         }
         plan
     }

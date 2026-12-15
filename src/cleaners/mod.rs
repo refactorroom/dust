@@ -6,6 +6,8 @@ use crate::utils::{
 };
 use crate::{Caches, DeleteMode};
 
+mod custom;
+pub(crate) use custom::CustomCacheCleaner;
 mod docker;
 mod go;
 mod jvm;
@@ -39,6 +41,8 @@ pub enum CleanCategory {
     System,
     /// Project build artifacts.
     Project,
+    /// User-configured custom caches.
+    Custom,
 }
 
 impl fmt::Display for CleanCategory {
@@ -69,6 +73,7 @@ impl fmt::Display for CleanCategory {
                 }
             }
             CleanCategory::Project => write!(f, "Project"),
+            CleanCategory::Custom => write!(f, "Custom"),
         }
     }
 }
@@ -312,6 +317,7 @@ mod tests {
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         assert_eq!(CleanCategory::System.to_string(), "System");
         assert_eq!(CleanCategory::Project.to_string(), "Project");
+        assert_eq!(CleanCategory::Custom.to_string(), "Custom");
     }
 
     #[test]

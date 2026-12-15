@@ -174,6 +174,43 @@ Review aggressive matches carefully. A directory name and a nearby manifest cann
 
 Project scans skip symlinks. For direct filesystem cleanup, dust enforces OS-specific safety blocklists (`/` and `/System`, `/Applications`, `/usr` on macOS; `/`, `/usr`, `/etc`, `/var`, `/boot`, `/bin`, `/sbin`, `/lib`, `/proc`, `/sys` on Linux; drive roots and `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)`, `C:\ProgramData` on Windows) and refuses the home directory itself. Permanent cleanup can also invoke external tools such as npm, pip, uv, Poetry, Docker, Homebrew, Flatpak, or Scoop, which use their own settings.
 
+## Configuration
+
+Dust optionally loads an OS-native TOML configuration file:
+
+- **macOS:** `~/Library/Application Support/dust/config.toml`
+- **Linux:** `$XDG_CONFIG_HOME/dust/config.toml` (defaults to `~/.config/dust/config.toml`)
+- **Windows:** `%APPDATA%\dust\config.toml`
+
+Generate a commented starter file without overwriting an existing one:
+
+```sh
+dust --init-config
+dust --init-config --config ./my-dust.toml
+```
+
+Use `--config PATH` to load an explicit file instead of the default path. CLI flags always override values in `[defaults]`, and `--dry-run` always takes precedence over `trash = true`.
+
+```toml
+# Workspace roots scanned automatically when launching the TUI without --projects.
+project_roots = ["~/Workspaces", "~/Projects"]
+
+# Paths pinned against scanning or deletion. Any target matching or nested
+# under an excluded path is skipped.
+exclude = ["~/Workspaces/critical-repo"]
+
+[defaults]
+trash = true
+older_than = 30
+aggressive = false
+
+# User-defined cache directories (must stay inside your home directory and
+# pass Dust's built-in safety blocklist).
+[[custom_caches]]
+name = "My Tool Cache"
+path = "~/Library/Caches/my-tool"
+```
+
 ## Development
 
 See [Dust architecture](architecture.md) for the source tree and [the harness guide](docs/architecture.md) for module conventions.

@@ -1,9 +1,10 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use clap::Parser;
 
-use dust::{Caches, CleanStatus, DeleteMode, Plan, ScanConfig};
+use dust::{Caches, CleanStatus, DeleteMode, DustConfig, Plan, ScanConfig};
 
 use crate::ui;
 
@@ -87,6 +88,14 @@ pub struct Cli {
     /// Skip interactive confirmation prompts
     #[arg(short = 'y', long)]
     pub yes: bool,
+
+    /// Load configuration from an explicit TOML file instead of the default config path
+    #[arg(long, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+
+    /// Write a starter config.toml template and exit (refuses to overwrite existing files)
+    #[arg(long)]
+    pub init_config: bool,
 }
 
 impl Cli {
@@ -105,6 +114,7 @@ impl Cli {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn projects_config(&self) -> Option<ScanConfig> {
         self.projects.as_ref().map(|root| ScanConfig {
             root: root.clone(),
@@ -112,6 +122,45 @@ impl Cli {
             older_than_days: self.older_than,
             excludes: Vec::new(),
         })
+    }
+
+    /// Resolves the target config path (`--config` if set, otherwise the OS-native default).
+    pub fn config_path(&self) -> Option<PathBuf> {
+        self.config.clone().or_else(dust::default_config_path)
+    }
+
+    /// Loads configuration from `--config` (must exist and parse) or the default path (optional if missing).
+    pub fn load_config(&self) -> anyhow::Result<DustConfig> {
+        if let Some(path) = &self.config {
+            if !path.exists() {
+                anyhow::bail!("config file not found: {}", path.display());
+            }
+            return Ok(dust::load_config_from(path)?);
+        }
+        if let Some(default_path) = dust::default_config_path() {
+            return Ok(dust::load_config_from(&default_path)?);
+        }
+        Ok(DustConfig::default())
+    }
+
+    /// Writes the starter `config.toml` template to the target path without overwriting an existing file.
+    pub fn init_config_file(&self) -> anyhow::Result<PathBuf> {
+        let target = self.config_path().ok_or_else(|| {
+            anyhow::anyhow!("could not determine default config directory; specify --config <PATH>")
+        })?;
+        if target.symlink_metadata().is_ok() {
+            anyhow::bail!(
+                "config file already exists at `{}`; refusing to overwrite",
+                target.display()
+            );
+        }
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(&target, dust::default_config_template())?;
+        Ok(target)
     }
 
     /// Returns true if any explicit category cleaner flag was provided.
@@ -132,24 +181,92 @@ impl Cli {
         self.tui || (!self.has_any_cleaner_flag() && self.projects.is_none())
     }
 
-    /// Resolves the effective deletion mode; `--dry-run` takes precedence over `--trash`.
+    /// Resolves the deletion mode from CLI flags alone; `--dry-run` takes precedence over `--trash`.
+    #[cfg(test)]
     pub fn delete_mode(&self) -> DeleteMode {
+        self.effective_delete_mode(&DustConfig::default())
+    }
+
+    /// Resolves the effective deletion mode; `--dry-run` takes precedence over `--trash` and config defaults.
+    pub fn effective_delete_mode(&self, config: &DustConfig) -> DeleteMode {
         if self.dry_run {
             DeleteMode::DryRun
-        } else if self.trash {
+        } else if self.trash || config.defaults.trash {
             DeleteMode::Trash
         } else {
             DeleteMode::Permanent
         }
     }
+
+    /// Resolves whether aggressive project scanning is enabled (CLI flag overrides config default).
+    pub fn effective_aggressive(&self, config: &DustConfig) -> bool {
+        self.aggressive || config.defaults.aggressive
+    }
+
+    /// Resolves the minimum inactivity age filter in days (CLI flag overrides config default).
+    pub fn effective_older_than(&self, config: &DustConfig) -> Option<u64> {
+        self.older_than.or(config.defaults.older_than)
+    }
+
+    /// Builds project scan configs with effective settings and config excludes.
+    ///
+    /// When `include_config_roots` is true (TUI mode) and `--projects` is not set,
+    /// returns all existing, deduplicated `config.project_roots`.
+    pub(crate) fn projects_configs(
+        &self,
+        config: &DustConfig,
+        include_config_roots: bool,
+    ) -> Vec<ScanConfig> {
+        let aggressive = self.effective_aggressive(config);
+        let older_than_days = self.effective_older_than(config);
+        let excludes = config.exclude.clone();
+
+        if let Some(root) = &self.projects {
+            return vec![ScanConfig {
+                root: root.clone(),
+                aggressive,
+                older_than_days,
+                excludes,
+            }];
+        }
+
+        if !include_config_roots {
+            return Vec::new();
+        }
+
+        let mut seen = HashSet::new();
+        let mut configs = Vec::new();
+        for root in &config.project_roots {
+            if !root.exists() {
+                continue;
+            }
+            let key = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+            if !seen.insert(key) {
+                continue;
+            }
+            configs.push(ScanConfig {
+                root: root.clone(),
+                aggressive,
+                older_than_days,
+                excludes: excludes.clone(),
+            });
+        }
+        configs
+    }
 }
 
-pub(crate) fn run_cli(cli: &Cli) -> anyhow::Result<()> {
+pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
     let start = Instant::now();
-    let mode = cli.delete_mode();
+    let mode = cli.effective_delete_mode(config);
     let spinner = ui::create_spinner("Scanning caches and project artifacts...");
 
-    let plan = Plan::scan(cli.caches(), cli.projects_config().as_ref());
+    let project_configs = cli.projects_configs(config, false);
+    let custom_caches = if cli.all || cli.config.is_some() {
+        config.custom_caches.as_slice()
+    } else {
+        &[]
+    };
+    let plan = Plan::scan_with_config(cli.caches(), custom_caches, &project_configs);
     for result in &plan.skipped {
         if let CleanStatus::Skipped(reason) = &result.status {
             spinner.suspend(|| ui::print_skip(&result.target, reason));
@@ -285,5 +402,69 @@ mod tests {
         assert!(!cli.should_launch_tui());
         assert!(cli.caches().jvm);
         assert!(!cli.caches().go);
+    }
+
+    #[test]
+    fn effective_settings_merge_cli_overrides_config_defaults() {
+        let config = DustConfig {
+            defaults: dust::DefaultsConfig {
+                trash: true,
+                older_than: Some(30),
+                aggressive: true,
+            },
+            project_roots: Vec::new(),
+            exclude: vec![PathBuf::from("/tmp/pinned")],
+            custom_caches: Vec::new(),
+        };
+
+        let bare = Cli::try_parse_from(["dust"]).unwrap();
+        assert_eq!(bare.effective_delete_mode(&config), DeleteMode::Trash);
+        assert!(bare.effective_aggressive(&config));
+        assert_eq!(bare.effective_older_than(&config), Some(30));
+
+        let dry = Cli::try_parse_from(["dust", "--dry-run", "--older-than", "7"]).unwrap();
+        assert_eq!(dry.effective_delete_mode(&config), DeleteMode::DryRun);
+        assert_eq!(dry.effective_older_than(&config), Some(7));
+
+        let init =
+            Cli::try_parse_from(["dust", "--init-config", "--config", "/tmp/c.toml"]).unwrap();
+        assert!(init.init_config);
+        assert_eq!(init.config, Some(PathBuf::from("/tmp/c.toml")));
+    }
+
+    #[test]
+    fn projects_configs_deduplicates_existing_roots_and_prefers_cli_projects() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root_a = tmp.path().join("a");
+        let root_b = tmp.path().join("b");
+        let missing = tmp.path().join("missing");
+        std::fs::create_dir(&root_a).unwrap();
+        std::fs::create_dir(&root_b).unwrap();
+
+        let config = DustConfig {
+            defaults: dust::DefaultsConfig {
+                trash: false,
+                older_than: Some(14),
+                aggressive: true,
+            },
+            project_roots: vec![root_a.clone(), missing, root_a.clone(), root_b.clone()],
+            exclude: vec![root_a.join("keep")],
+            custom_caches: Vec::new(),
+        };
+
+        let tui_cli = Cli::try_parse_from(["dust"]).unwrap();
+        let tui_configs = tui_cli.projects_configs(&config, true);
+        assert_eq!(tui_configs.len(), 2);
+        assert_eq!(tui_configs[0].root, root_a);
+        assert_eq!(tui_configs[1].root, root_b);
+        assert!(tui_configs[0].aggressive);
+        assert_eq!(tui_configs[0].older_than_days, Some(14));
+        assert_eq!(tui_configs[0].excludes, vec![root_a.join("keep")]);
+
+        let explicit_cli =
+            Cli::try_parse_from(["dust", "--projects", root_b.to_str().unwrap()]).unwrap();
+        let explicit_configs = explicit_cli.projects_configs(&config, true);
+        assert_eq!(explicit_configs.len(), 1);
+        assert_eq!(explicit_configs[0].root, root_b);
     }
 }

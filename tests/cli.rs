@@ -215,3 +215,124 @@ fn scan_contract() {
     }
     assert!(root.join("dist/blob").exists());
 }
+
+#[test]
+fn cli_config_respects_exclude_and_custom_caches() {
+    let home = create_home_tempdir();
+    let ws = home.path().join("ws");
+
+    let keep_proj = ws.join("keep-proj");
+    std::fs::create_dir_all(keep_proj.join("target")).unwrap();
+    std::fs::write(keep_proj.join("Cargo.toml"), "[package]").unwrap();
+    std::fs::write(keep_proj.join("target/blob"), vec![0u8; 2048]).unwrap();
+
+    let clean_proj = ws.join("clean-proj");
+    std::fs::create_dir_all(clean_proj.join("target")).unwrap();
+    std::fs::write(clean_proj.join("Cargo.toml"), "[package]").unwrap();
+    std::fs::write(clean_proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+
+    let custom_dir = home.path().join("my-tool-cache");
+    std::fs::create_dir_all(&custom_dir).unwrap();
+    std::fs::write(custom_dir.join("cached.bin"), vec![1u8; 1024]).unwrap();
+
+    let config_path = home.path().join("dust-config.toml");
+    std::fs::write(
+        &config_path,
+        r#"
+exclude = ["~/ws/keep-proj"]
+
+[[custom_caches]]
+name = "My Tool Cache"
+path = "~/my-tool-cache"
+"#,
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .args([
+            "--config",
+            config_path.to_str().unwrap(),
+            "--projects",
+            ws.to_str().unwrap(),
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("My Tool Cache"), "stdout:\n{stdout}");
+    assert!(stdout.contains("Custom"), "stdout:\n{stdout}");
+    assert!(stdout.contains("clean-proj"), "stdout:\n{stdout}");
+    assert!(!stdout.contains("keep-proj"), "stdout:\n{stdout}");
+    assert!(stdout.contains("Dry-Run"), "stdout:\n{stdout}");
+    assert!(keep_proj.join("target/blob").exists());
+    assert!(clean_proj.join("target/blob").exists());
+    assert!(custom_dir.join("cached.bin").exists());
+}
+
+#[test]
+fn cli_malformed_config_fails_fast() {
+    let home = create_home_tempdir();
+    let bad_config = home.path().join("bad.toml");
+    std::fs::write(&bad_config, "not valid = [toml").unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .args([
+            "--config",
+            bad_config.to_str().unwrap(),
+            "--projects",
+            home.path().to_str().unwrap(),
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("failed to parse config file"),
+        "stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn cli_init_config_creates_template_and_refuses_overwrite() {
+    let home = create_home_tempdir();
+    let target = home.path().join("nested").join("dir").join("config.toml");
+
+    let first = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .args(["--init-config", "--config", target.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert!(
+        first.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    assert!(target.exists());
+    let written = std::fs::read_to_string(&target).unwrap();
+    assert_eq!(written, dust::default_config_template());
+
+    let second = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .args(["--init-config", "--config", target.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert!(!second.status.success());
+    let stderr = String::from_utf8_lossy(&second.stderr);
+    assert!(stderr.contains("already exists"), "stderr:\n{stderr}");
+}
