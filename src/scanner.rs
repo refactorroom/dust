@@ -12,8 +12,15 @@ const SKIP_MTIME_DIRS: &[&str] = &[
     ".nuxt",
     "dist",
     "build",
+    "__pycache__",
+    ".venv",
+    "venv",
+    ".turbo",
+    ".parcel-cache",
     ".git",
 ];
+
+const PYTHON_MANIFESTS: &[&str] = &["pyproject.toml", "requirements.txt", "setup.py", "Pipfile"];
 
 /// Kind of cleanable project build or dependency artifact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +31,10 @@ pub enum ArtifactKind {
     Nuxt,
     Dist,
     Build,
+    PyCache,
+    PythonVenv,
+    Turbo,
+    ParcelCache,
 }
 
 impl fmt::Display for ArtifactKind {
@@ -35,6 +46,10 @@ impl fmt::Display for ArtifactKind {
             ArtifactKind::Nuxt => ".nuxt",
             ArtifactKind::Dist => "dist",
             ArtifactKind::Build => "build",
+            ArtifactKind::PyCache => "__pycache__",
+            ArtifactKind::PythonVenv => ".venv",
+            ArtifactKind::Turbo => ".turbo",
+            ArtifactKind::ParcelCache => ".parcel-cache",
         };
         f.write_str(label)
     }
@@ -68,14 +83,67 @@ struct Candidate {
     kind: ArtifactKind,
 }
 
-fn candidate_kind(name: &str, aggressive: bool) -> Option<(ArtifactKind, &'static str)> {
+#[derive(Clone, Copy)]
+enum SiblingRequirement {
+    PackageJson,
+    CargoToml,
+    PythonManifest,
+    PythonSourceOrManifest,
+}
+
+#[derive(Default)]
+struct DirSignals {
+    package_json: bool,
+    cargo_toml: bool,
+    python_manifest: bool,
+    py_file: bool,
+}
+
+impl DirSignals {
+    fn satisfies(&self, requirement: SiblingRequirement) -> bool {
+        match requirement {
+            SiblingRequirement::PackageJson => self.package_json,
+            SiblingRequirement::CargoToml => self.cargo_toml,
+            SiblingRequirement::PythonManifest => self.python_manifest,
+            SiblingRequirement::PythonSourceOrManifest => self.py_file || self.python_manifest,
+        }
+    }
+
+    fn record_entry(&mut self, entry: &std::fs::DirEntry, file_type: std::fs::FileType) {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            return;
+        };
+        let is_file = || file_type.is_file() || (file_type.is_symlink() && entry.path().is_file());
+        match name {
+            "package.json" if is_file() => self.package_json = true,
+            "Cargo.toml" if is_file() => self.cargo_toml = true,
+            _ if PYTHON_MANIFESTS.contains(&name) && is_file() => self.python_manifest = true,
+            _ if name.ends_with(".py") && is_file() => self.py_file = true,
+            _ => {}
+        }
+    }
+}
+
+fn candidate_kind(name: &str, aggressive: bool) -> Option<(ArtifactKind, SiblingRequirement)> {
     match name {
-        "node_modules" => Some((ArtifactKind::NodeModules, "package.json")),
-        "target" => Some((ArtifactKind::CargoTarget, "Cargo.toml")),
-        ".next" if aggressive => Some((ArtifactKind::Next, "package.json")),
-        ".nuxt" if aggressive => Some((ArtifactKind::Nuxt, "package.json")),
-        "dist" if aggressive => Some((ArtifactKind::Dist, "package.json")),
-        "build" if aggressive => Some((ArtifactKind::Build, "package.json")),
+        "node_modules" => Some((ArtifactKind::NodeModules, SiblingRequirement::PackageJson)),
+        "target" => Some((ArtifactKind::CargoTarget, SiblingRequirement::CargoToml)),
+        "__pycache__" => Some((
+            ArtifactKind::PyCache,
+            SiblingRequirement::PythonSourceOrManifest,
+        )),
+        ".next" if aggressive => Some((ArtifactKind::Next, SiblingRequirement::PackageJson)),
+        ".nuxt" if aggressive => Some((ArtifactKind::Nuxt, SiblingRequirement::PackageJson)),
+        ".turbo" if aggressive => Some((ArtifactKind::Turbo, SiblingRequirement::PackageJson)),
+        ".parcel-cache" if aggressive => {
+            Some((ArtifactKind::ParcelCache, SiblingRequirement::PackageJson))
+        }
+        "dist" if aggressive => Some((ArtifactKind::Dist, SiblingRequirement::PackageJson)),
+        "build" if aggressive => Some((ArtifactKind::Build, SiblingRequirement::PackageJson)),
+        ".venv" | "venv" if aggressive => {
+            Some((ArtifactKind::PythonVenv, SiblingRequirement::PythonManifest))
+        }
         _ => None,
     }
 }
@@ -85,9 +153,9 @@ fn collect_candidates(dir: &Path, aggressive: bool) -> Vec<Candidate> {
         return Vec::new();
     };
 
-    let mut has_package_json: Option<bool> = None;
-    let mut has_cargo_toml: Option<bool> = None;
-    let mut candidates = Vec::new();
+    let mut signals = DirSignals::default();
+    let mut pending = Vec::new();
+    let mut deferred_venv = Vec::new();
     let mut subdirs = Vec::new();
 
     for entry in entries.flatten() {
@@ -96,29 +164,20 @@ fn collect_candidates(dir: &Path, aggressive: bool) -> Vec<Candidate> {
             continue;
         };
         if !file_type.is_dir() {
+            signals.record_entry(&entry, file_type);
             continue;
         }
 
         let file_name = entry.file_name();
-        if let Some((kind, marker)) = file_name
-            .to_str()
-            .and_then(|name| candidate_kind(name, aggressive))
-        {
-            let has_marker = match marker {
-                "package.json" => {
-                    *has_package_json.get_or_insert_with(|| dir.join(marker).is_file())
-                }
-                "Cargo.toml" => *has_cargo_toml.get_or_insert_with(|| dir.join(marker).is_file()),
-                _ => dir.join(marker).is_file(),
-            };
-            if has_marker {
-                candidates.push(Candidate {
-                    path: entry.path(),
-                    project_root: dir.to_path_buf(),
-                    kind,
-                });
-                continue;
-            }
+        let name = file_name.to_str();
+        if let Some((kind, requirement)) = name.and_then(|n| candidate_kind(n, aggressive)) {
+            pending.push((entry.path(), file_name, kind, requirement));
+            continue;
+        }
+
+        if !aggressive && name == Some("venv") {
+            deferred_venv.push(entry.path());
+            continue;
         }
 
         if file_name.to_string_lossy().starts_with('.') {
@@ -126,6 +185,23 @@ fn collect_candidates(dir: &Path, aggressive: bool) -> Vec<Candidate> {
         }
 
         subdirs.push(entry.path());
+    }
+
+    let mut candidates = Vec::new();
+    for (path, file_name, kind, requirement) in pending {
+        if signals.satisfies(requirement) {
+            candidates.push(Candidate {
+                path,
+                project_root: dir.to_path_buf(),
+                kind,
+            });
+        } else if !file_name.to_string_lossy().starts_with('.') {
+            subdirs.push(path);
+        }
+    }
+
+    if !signals.python_manifest {
+        subdirs.extend(deferred_venv);
     }
 
     if !subdirs.is_empty() {
@@ -328,6 +404,182 @@ mod tests {
         assert_eq!(ArtifactKind::Nuxt.to_string(), ".nuxt");
         assert_eq!(ArtifactKind::Dist.to_string(), "dist");
         assert_eq!(ArtifactKind::Build.to_string(), "build");
+        assert_eq!(ArtifactKind::PyCache.to_string(), "__pycache__");
+        assert_eq!(ArtifactKind::PythonVenv.to_string(), ".venv");
+        assert_eq!(ArtifactKind::Turbo.to_string(), ".turbo");
+        assert_eq!(ArtifactKind::ParcelCache.to_string(), ".parcel-cache");
+    }
+
+    #[test]
+    fn python_pycache_matches_in_default_scan_with_py_sibling_or_manifest() {
+        let root = tempfile::tempdir().unwrap();
+
+        // Sibling .py file
+        let py_script = root.path().join("py-script");
+        std::fs::create_dir_all(py_script.join("__pycache__")).unwrap();
+        std::fs::write(py_script.join("main.py"), "print('hi')").unwrap();
+        std::fs::write(
+            py_script.join("__pycache__/main.cpython-312.pyc"),
+            vec![0u8; 400],
+        )
+        .unwrap();
+
+        // Sibling Python manifest without top-level .py
+        let py_manifest = root.path().join("py-manifest");
+        std::fs::create_dir_all(py_manifest.join("__pycache__")).unwrap();
+        std::fs::write(py_manifest.join("requirements.txt"), "pytest\n").unwrap();
+        std::fs::write(py_manifest.join("__pycache__/mod.pyc"), vec![0u8; 300]).unwrap();
+
+        // Unrelated directory with __pycache__ and no .py or manifest (must NOT match)
+        let unrelated = root.path().join("unrelated");
+        std::fs::create_dir_all(unrelated.join("__pycache__")).unwrap();
+        std::fs::write(unrelated.join("notes.txt"), "hello").unwrap();
+        std::fs::write(unrelated.join("__pycache__/stale.pyc"), vec![0u8; 500]).unwrap();
+
+        let results = scan_projects(&ScanConfig {
+            root: root.path().to_path_buf(),
+            aggressive: false,
+            older_than_days: None,
+        });
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].kind, ArtifactKind::PyCache);
+        assert_eq!(results[0].project_root, py_script);
+        assert_eq!(results[0].size, 400);
+        assert_eq!(results[1].kind, ArtifactKind::PyCache);
+        assert_eq!(results[1].project_root, py_manifest);
+        assert_eq!(results[1].size, 300);
+    }
+
+    #[test]
+    fn python_venv_matches_only_in_aggressive_mode_with_manifest() {
+        let root = tempfile::tempdir().unwrap();
+
+        // .venv with pyproject.toml
+        let pyproject_app = root.path().join("pyproject-app");
+        std::fs::create_dir_all(pyproject_app.join(".venv/lib/__pycache__")).unwrap();
+        std::fs::write(pyproject_app.join("pyproject.toml"), "[project]").unwrap();
+        std::fs::write(pyproject_app.join(".venv/lib/site.py"), vec![0u8; 800]).unwrap();
+        std::fs::write(
+            pyproject_app.join(".venv/lib/__pycache__/site.pyc"),
+            vec![0u8; 200],
+        )
+        .unwrap();
+
+        // venv with requirements.txt
+        let reqs_app = root.path().join("reqs-app");
+        std::fs::create_dir_all(reqs_app.join("venv/lib/__pycache__")).unwrap();
+        std::fs::write(reqs_app.join("requirements.txt"), "requests\n").unwrap();
+        std::fs::write(reqs_app.join("venv/lib/site.py"), vec![0u8; 600]).unwrap();
+        std::fs::write(
+            reqs_app.join("venv/lib/__pycache__/site.pyc"),
+            vec![0u8; 100],
+        )
+        .unwrap();
+
+        // .venv with setup.py and venv with Pipfile
+        let setup_app = root.path().join("setup-app");
+        std::fs::create_dir_all(setup_app.join(".venv")).unwrap();
+        std::fs::write(setup_app.join("setup.py"), "from setuptools import setup").unwrap();
+        std::fs::write(setup_app.join(".venv/pyvenv.cfg"), vec![0u8; 400]).unwrap();
+
+        let pipenv_app = root.path().join("pipenv-app");
+        std::fs::create_dir_all(pipenv_app.join("venv")).unwrap();
+        std::fs::write(pipenv_app.join("Pipfile"), "[packages]").unwrap();
+        std::fs::write(pipenv_app.join("venv/pyvenv.cfg"), vec![0u8; 300]).unwrap();
+
+        // .venv and venv with only a .py file and NO Python manifest (must NEVER match)
+        let no_manifest = root.path().join("no-manifest");
+        std::fs::create_dir_all(no_manifest.join(".venv")).unwrap();
+        std::fs::create_dir_all(no_manifest.join("venv")).unwrap();
+        std::fs::write(no_manifest.join("script.py"), "print(1)").unwrap();
+        std::fs::write(no_manifest.join(".venv/pyvenv.cfg"), vec![0u8; 900]).unwrap();
+        std::fs::write(no_manifest.join("venv/pyvenv.cfg"), vec![0u8; 900]).unwrap();
+
+        // Non-aggressive mode: neither .venv nor venv is matched
+        let default_results = scan_projects(&ScanConfig {
+            root: root.path().to_path_buf(),
+            aggressive: false,
+            older_than_days: None,
+        });
+        assert!(
+            default_results
+                .iter()
+                .all(|artifact| artifact.kind != ArtifactKind::PythonVenv),
+            "default scan must not match PythonVenv: {default_results:?}"
+        );
+        assert!(
+            default_results.is_empty(),
+            "default scan should not descend into venv/ or match .venv/: {default_results:?}"
+        );
+
+        // Aggressive mode: only the 4 manifest-backed venvs match, and we never descend into .venv/venv
+        let agg_results = scan_projects(&ScanConfig {
+            root: root.path().to_path_buf(),
+            aggressive: true,
+            older_than_days: None,
+        });
+        assert_eq!(agg_results.len(), 4);
+        assert_eq!(agg_results[0].kind, ArtifactKind::PythonVenv);
+        assert_eq!(agg_results[0].project_root, pyproject_app);
+        assert_eq!(agg_results[0].size, 1000);
+        assert_eq!(agg_results[1].kind, ArtifactKind::PythonVenv);
+        assert_eq!(agg_results[1].project_root, reqs_app);
+        assert_eq!(agg_results[1].size, 700);
+        assert_eq!(agg_results[2].kind, ArtifactKind::PythonVenv);
+        assert_eq!(agg_results[2].project_root, setup_app);
+        assert_eq!(agg_results[2].size, 400);
+        assert_eq!(agg_results[3].kind, ArtifactKind::PythonVenv);
+        assert_eq!(agg_results[3].project_root, pipenv_app);
+        assert_eq!(agg_results[3].size, 300);
+    }
+
+    #[test]
+    fn aggressive_matches_turbo_and_parcel_cache_only_with_package_json() {
+        let root = tempfile::tempdir().unwrap();
+
+        let js_app = root.path().join("js-app");
+        std::fs::create_dir_all(js_app.join(".turbo")).unwrap();
+        std::fs::create_dir_all(js_app.join(".parcel-cache")).unwrap();
+        std::fs::write(js_app.join("package.json"), "{}").unwrap();
+        std::fs::write(js_app.join(".turbo/cache.bin"), vec![0u8; 450]).unwrap();
+        std::fs::write(js_app.join(".parcel-cache/data.bin"), vec![0u8; 250]).unwrap();
+
+        // Without package.json (must NOT match)
+        let plain = root.path().join("plain");
+        std::fs::create_dir_all(plain.join(".turbo")).unwrap();
+        std::fs::create_dir_all(plain.join(".parcel-cache")).unwrap();
+        std::fs::write(plain.join(".turbo/cache.bin"), vec![0u8; 900]).unwrap();
+        std::fs::write(plain.join(".parcel-cache/data.bin"), vec![0u8; 900]).unwrap();
+
+        let default_results = scan_projects(&ScanConfig {
+            root: root.path().to_path_buf(),
+            aggressive: false,
+            older_than_days: None,
+        });
+        assert!(default_results.is_empty());
+
+        let agg_results = scan_projects(&ScanConfig {
+            root: root.path().to_path_buf(),
+            aggressive: true,
+            older_than_days: None,
+        });
+        assert_eq!(agg_results.len(), 2);
+        assert_eq!(agg_results[0].kind, ArtifactKind::Turbo);
+        assert_eq!(agg_results[0].project_root, js_app);
+        assert_eq!(agg_results[0].size, 450);
+        assert_eq!(agg_results[1].kind, ArtifactKind::ParcelCache);
+        assert_eq!(agg_results[1].project_root, js_app);
+        assert_eq!(agg_results[1].size, 250);
+    }
+
+    #[test]
+    fn older_than_skips_python_and_modern_js_artifact_dirs() {
+        for dir_name in ["__pycache__", ".venv", "venv", ".turbo", ".parcel-cache"] {
+            assert!(
+                SKIP_MTIME_DIRS.contains(&dir_name),
+                "SKIP_MTIME_DIRS missing {dir_name}"
+            );
+        }
     }
 
     #[test]
