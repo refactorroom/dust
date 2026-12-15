@@ -58,7 +58,7 @@ fn parse_go_env_paths(output: &str, home: &Path) -> Vec<PathBuf> {
         .next()
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("off"))
         .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("Library/Caches/go-build"));
+        .unwrap_or_else(|| crate::platform::go_cache_fallback(home));
     let gomodcache = lines
         .next()
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("off"))
@@ -180,7 +180,7 @@ mod tests {
         assert_eq!(
             fallback,
             vec![
-                home.join("Library/Caches/go-build"),
+                crate::platform::go_cache_fallback(home),
                 home.join("go/pkg/mod")
             ]
         );
@@ -195,7 +195,7 @@ mod tests {
         assert_eq!(
             off_cache,
             vec![
-                home.join("Library/Caches/go-build"),
+                crate::platform::go_cache_fallback(home),
                 PathBuf::from("/custom/modcache")
             ]
         );

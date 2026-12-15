@@ -12,6 +12,7 @@
 //! ```
 
 mod cleaners;
+mod platform;
 mod scanner;
 mod utils;
 
@@ -40,8 +41,8 @@ pub struct Caches {
     pub rust: bool,
     /// JavaScript package manager caches.
     pub node: bool,
-    /// macOS developer caches.
-    pub macos: bool,
+    /// OS-native developer caches (macOS, Linux, or Windows).
+    pub system: bool,
 }
 
 impl Caches {
@@ -50,7 +51,7 @@ impl Caches {
         go: true,
         rust: true,
         node: true,
-        macos: true,
+        system: true,
     };
 }
 

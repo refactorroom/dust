@@ -1,14 +1,16 @@
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use walkdir::WalkDir;
 
+use crate::platform::{
+    is_blocked_path, is_blocked_system_path, normalize_for_comparison, remove_symlink_path,
+    resolve_command_path, strip_trailing_separators,
+};
 use crate::DeleteMode;
 
 const SECONDS_PER_DAY: u64 = 86_400;
-const BLOCKED_PREFIXES: &[&str] = &["/System", "/Applications", "/usr"];
 
 /// Errors produced by safety checks, filesystem operations, and external commands.
 #[derive(Debug, thiserror::Error)]
@@ -33,13 +35,15 @@ pub enum DustError {
 }
 
 fn canonicalize_checked(path: &Path) -> Result<PathBuf, DustError> {
-    std::fs::canonicalize(path).map_err(|err| {
-        if err.kind() == std::io::ErrorKind::NotFound {
-            DustError::NotFound(path.to_path_buf())
-        } else {
-            DustError::Io(err)
-        }
-    })
+    std::fs::canonicalize(path)
+        .map(|canon| normalize_for_comparison(&canon))
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                DustError::NotFound(path.to_path_buf())
+            } else {
+                DustError::Io(err)
+            }
+        })
 }
 
 fn resolve_home_dir(for_path: &Path) -> Result<PathBuf, DustError> {
@@ -51,13 +55,6 @@ fn resolve_home_dir(for_path: &Path) -> Result<PathBuf, DustError> {
 pub fn is_safe_to_delete(path: &Path) -> Result<PathBuf, DustError> {
     let home = resolve_home_dir(path)?;
     is_safe_to_delete_within(path, &home)
-}
-
-fn is_blocked_path(path: &Path) -> bool {
-    path == Path::new("/")
-        || BLOCKED_PREFIXES
-            .iter()
-            .any(|prefix| path.starts_with(prefix))
 }
 
 /// Validates that `path` canonicalizes inside `allowed_root` and is not on the safety blocklist.
@@ -89,16 +86,21 @@ fn validate_symlink_within(path: &Path, allowed_root: &Path) -> Result<PathBuf, 
         _ => Path::new("."),
     };
     let canonical_parent = canonicalize_checked(parent)?;
-    if is_blocked_path(&canonical_parent) {
+    if is_blocked_system_path(&canonical_parent) {
         return Err(DustError::BlockedPath(canonical_parent));
+    }
+
+    let link_path = canonical_parent.join(file_name);
+    if is_blocked_path(&link_path) {
+        return Err(DustError::BlockedPath(link_path));
     }
 
     let canonical_root = canonicalize_checked(allowed_root)?;
     if !canonical_parent.starts_with(&canonical_root) {
-        return Err(DustError::OutsideHome(canonical_parent.join(file_name)));
+        return Err(DustError::OutsideHome(link_path));
     }
 
-    Ok(canonical_parent.join(file_name))
+    Ok(link_path)
 }
 
 /// Computes the total size in bytes of regular files under `path` without following symlinks.
@@ -144,30 +146,15 @@ pub fn is_older_than_days(path: &Path, days: u64, skip_dirs: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .map(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
-        .unwrap_or(false)
-}
-
 /// Returns `true` if `cmd` resolves to an executable file on `PATH` (or directly if it contains a separator).
 pub fn command_exists(cmd: &str) -> bool {
-    if cmd.is_empty() {
-        return false;
-    }
-    let cmd_path = Path::new(cmd);
-    if cmd_path.components().count() > 1 {
-        return is_executable_file(cmd_path);
-    }
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path_var).any(|dir| is_executable_file(&dir.join(cmd)))
+    resolve_command_path(cmd).is_some()
 }
 
 /// Runs `program` with `args` and returns its stdout on success.
 pub fn run_command_capture(program: &str, args: &[&str]) -> Result<String, DustError> {
-    let output = Command::new(program).args(args).output()?;
+    let executable = resolve_command_path(program).unwrap_or_else(|| PathBuf::from(program));
+    let output = Command::new(&executable).args(args).output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let detail = if stderr.is_empty() {
@@ -186,23 +173,13 @@ pub fn safe_delete_path(path: &Path, mode: DeleteMode) -> Result<u64, DustError>
     safe_delete_path_within(path, mode, &home)
 }
 
-fn strip_trailing_slashes(path: &Path) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
-    let bytes = path.as_os_str().as_bytes();
-    let mut end = bytes.len();
-    while end > 1 && bytes[end - 1] == b'/' {
-        end -= 1;
-    }
-    PathBuf::from(std::ffi::OsStr::from_bytes(&bytes[..end]))
-}
-
 /// Safely deletes or previews `path` within `allowed_root` according to `mode`, returning bytes freed.
 pub fn safe_delete_path_within(
     path: &Path,
     mode: DeleteMode,
     allowed_root: &Path,
 ) -> Result<u64, DustError> {
-    let normalized = strip_trailing_slashes(path);
+    let normalized = strip_trailing_separators(path);
     let path = normalized.as_path();
 
     let meta = std::fs::symlink_metadata(path).map_err(|err| {
@@ -222,7 +199,7 @@ pub fn safe_delete_path_within(
                 return Ok(0);
             }
             DeleteMode::Permanent => {
-                std::fs::remove_file(&link_path)?;
+                remove_symlink_path(&link_path)?;
                 return Ok(0);
             }
         }
@@ -303,6 +280,7 @@ pub fn safe_clean_dir_contents(dir: &Path, mode: DeleteMode) -> Result<u64, Dust
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::test_helpers::{create_dir_symlink, create_file_symlink};
     use crate::DeleteMode;
     use std::path::Path;
 
@@ -319,8 +297,9 @@ mod tests {
     #[test]
     fn symlink_escape_outside_home_is_rejected() {
         let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
         let link = home.path().join("escape");
-        std::os::unix::fs::symlink("/System", &link).unwrap();
+        create_dir_symlink(outside.path(), &link).unwrap();
         assert!(is_safe_to_delete_within(&link, home.path()).is_err());
     }
 
@@ -375,10 +354,19 @@ mod tests {
 
     #[test]
     fn command_exists_and_capture_work_for_standard_tools() {
-        assert!(command_exists("sh"));
         assert!(!command_exists("definitely_nonexistent_dust_binary_xyz"));
-        let out = run_command_capture("sh", &["-c", "printf hello"]).unwrap();
-        assert_eq!(out, "hello");
+        #[cfg(unix)]
+        {
+            assert!(command_exists("sh"));
+            let out = run_command_capture("sh", &["-c", "printf hello"]).unwrap();
+            assert_eq!(out, "hello");
+        }
+        #[cfg(windows)]
+        {
+            assert!(command_exists("cmd"));
+            let out = run_command_capture("cmd", &["/C", "echo hello"]).unwrap();
+            assert_eq!(out.trim(), "hello");
+        }
     }
 
     #[test]
@@ -403,8 +391,11 @@ mod tests {
         assert!(!is_older_than_days(tmp.path(), 1, &["node_modules"]));
     }
 
+    #[cfg(unix)]
     #[test]
     fn safe_clean_dir_contents_returns_err_on_partial_failure_after_cleaning_siblings() {
+        use std::os::unix::fs::PermissionsExt;
+
         let home = tempfile::tempdir().unwrap();
         let cache_dir = home.path().join("caches");
         std::fs::create_dir(&cache_dir).unwrap();
@@ -435,7 +426,7 @@ mod tests {
         std::fs::write(&keep, b"important").unwrap();
 
         let link = home.path().join("dir_link");
-        std::os::unix::fs::symlink(&target, &link).unwrap();
+        create_dir_symlink(&target, &link).unwrap();
         let link_with_slash = PathBuf::from(format!("{}/", link.display()));
 
         let freed =
@@ -456,7 +447,7 @@ mod tests {
         let cache_dir = home.path().join("cache");
         std::fs::create_dir(&cache_dir).unwrap();
         let link = cache_dir.join("project_link");
-        std::os::unix::fs::symlink(&target_dir, &link).unwrap();
+        create_dir_symlink(&target_dir, &link).unwrap();
 
         let freed =
             safe_clean_dir_contents_within(&cache_dir, DeleteMode::Permanent, home.path()).unwrap();
@@ -471,7 +462,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let missing_target = home.path().join("does_not_exist");
         let link = home.path().join("dangling_link");
-        std::os::unix::fs::symlink(&missing_target, &link).unwrap();
+        create_file_symlink(&missing_target, &link).unwrap();
 
         let dry = safe_delete_path_within(&link, DeleteMode::DryRun, home.path()).unwrap();
         assert_eq!(dry, 0);
@@ -480,5 +471,36 @@ mod tests {
         let freed = safe_delete_path_within(&link, DeleteMode::Permanent, home.path()).unwrap();
         assert_eq!(freed, 0);
         assert!(link.symlink_metadata().is_err());
+    }
+
+    #[test]
+    fn validate_symlink_within_allows_direct_child_of_home_and_rejects_blocked_or_outside() {
+        if let Some(home) = dirs::home_dir() {
+            let direct_child = home.join(".dust-symlink-parent-home-check");
+            let validated = validate_symlink_within(&direct_child, &home).unwrap();
+            let canon_home = canonicalize_checked(&home).unwrap();
+            assert_eq!(
+                validated,
+                canon_home.join(".dust-symlink-parent-home-check")
+            );
+
+            if let Some(home_parent) = home.parent() {
+                let err = validate_symlink_within(&home, home_parent).unwrap_err();
+                assert!(matches!(err, DustError::BlockedPath(_)));
+            }
+        }
+
+        let allowed = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_link = outside.path().join("escape_link");
+        let err = validate_symlink_within(&outside_link, allowed.path()).unwrap_err();
+        assert!(matches!(err, DustError::OutsideHome(_)));
+
+        #[cfg(unix)]
+        {
+            let root_child = Path::new("/dust-root-link");
+            let err = validate_symlink_within(root_child, allowed.path()).unwrap_err();
+            assert!(matches!(err, DustError::BlockedPath(_)));
+        }
     }
 }

@@ -13,7 +13,7 @@ struct NodeCleanerSpec {
     command: &'static str,
     cache_dir_args: &'static [&'static str],
     clean_args: &'static [&'static str],
-    fallback_rel: &'static str,
+    fallback: fn(&Path) -> PathBuf,
     skip_reason: &'static str,
 }
 
@@ -22,7 +22,7 @@ const NPM_SPEC: NodeCleanerSpec = NodeCleanerSpec {
     command: "npm",
     cache_dir_args: &["config", "get", "cache"],
     clean_args: &["cache", "clean", "--force"],
-    fallback_rel: ".npm",
+    fallback: crate::platform::npm_cache_fallback,
     skip_reason: "npm not installed",
 };
 
@@ -31,7 +31,7 @@ const PNPM_SPEC: NodeCleanerSpec = NodeCleanerSpec {
     command: "pnpm",
     cache_dir_args: &["store", "path"],
     clean_args: &["store", "prune"],
-    fallback_rel: "Library/pnpm/store",
+    fallback: crate::platform::pnpm_store_fallback,
     skip_reason: "pnpm not installed",
 };
 
@@ -40,7 +40,7 @@ const YARN_SPEC: NodeCleanerSpec = NodeCleanerSpec {
     command: "yarn",
     cache_dir_args: &["cache", "dir"],
     clean_args: &["cache", "clean"],
-    fallback_rel: "Library/Caches/Yarn",
+    fallback: crate::platform::yarn_cache_fallback,
     skip_reason: "yarn not installed",
 };
 
@@ -58,7 +58,7 @@ impl NodeCleanerInner {
         let home = dirs::home_dir();
         let cache_dir = if available {
             let stdout = run_command_capture(spec.command, spec.cache_dir_args).ok();
-            parse_cache_dir_output(stdout.as_deref(), home.as_deref(), spec.fallback_rel)
+            parse_cache_dir_output(stdout.as_deref(), home.as_deref(), spec.fallback)
         } else {
             None
         };
@@ -113,7 +113,7 @@ impl NodeCleanerInner {
 pub(crate) fn parse_cache_dir_output(
     stdout: Option<&str>,
     home: Option<&Path>,
-    fallback_rel: &str,
+    fallback: fn(&Path) -> PathBuf,
 ) -> Option<PathBuf> {
     if let Some(dir) = stdout
         .and_then(|out| out.lines().map(str::trim).find(|line| !line.is_empty()))
@@ -122,10 +122,10 @@ pub(crate) fn parse_cache_dir_output(
         return Some(dir);
     }
 
-    home.map(|h| h.join(fallback_rel))
+    home.map(fallback)
 }
 
-/// Cleans the npm download cache (`~/.npm` or `npm config get cache`).
+/// Cleans the npm download cache (queried via `npm config get cache`, with OS-native fallbacks).
 pub struct NpmCleaner(NodeCleanerInner);
 
 impl NpmCleaner {
@@ -174,7 +174,7 @@ impl Cleaner for NpmCleaner {
     }
 }
 
-/// Cleans the pnpm content-addressable store (`~/Library/pnpm/store` or `pnpm store path`).
+/// Cleans the pnpm content-addressable store (queried via `pnpm store path`, with OS-native fallbacks).
 pub struct PnpmCleaner(NodeCleanerInner);
 
 impl PnpmCleaner {
@@ -223,7 +223,7 @@ impl Cleaner for PnpmCleaner {
     }
 }
 
-/// Cleans the Yarn package cache (`~/Library/Caches/Yarn` or `yarn cache dir`).
+/// Cleans the Yarn package cache (queried via `yarn cache dir`, with OS-native fallbacks).
 pub struct YarnCleaner(NodeCleanerInner);
 
 impl YarnCleaner {
@@ -342,18 +342,33 @@ mod tests {
     fn parse_cache_dir_output_uses_stdout_and_falls_back_when_empty() {
         let home = Path::new("/Users/tester");
         assert_eq!(
-            parse_cache_dir_output(Some("/custom/npm-cache\n"), Some(home), ".npm"),
+            parse_cache_dir_output(
+                Some("/custom/npm-cache\n"),
+                Some(home),
+                crate::platform::npm_cache_fallback
+            ),
             Some(PathBuf::from("/custom/npm-cache"))
         );
         assert_eq!(
-            parse_cache_dir_output(Some("  \n"), Some(home), ".npm"),
-            Some(home.join(".npm"))
+            parse_cache_dir_output(
+                Some("  \n"),
+                Some(home),
+                crate::platform::npm_cache_fallback
+            ),
+            Some(crate::platform::npm_cache_fallback(home))
         );
         assert_eq!(
-            parse_cache_dir_output(None, Some(home), "Library/pnpm/store"),
-            Some(home.join("Library/pnpm/store"))
+            parse_cache_dir_output(None, Some(home), crate::platform::pnpm_store_fallback),
+            Some(crate::platform::pnpm_store_fallback(home))
         );
-        assert_eq!(parse_cache_dir_output(None, None, ".npm"), None);
+        assert_eq!(
+            parse_cache_dir_output(None, Some(home), crate::platform::yarn_cache_fallback),
+            Some(crate::platform::yarn_cache_fallback(home))
+        );
+        assert_eq!(
+            parse_cache_dir_output(None, None, crate::platform::npm_cache_fallback),
+            None
+        );
     }
 
     #[test]

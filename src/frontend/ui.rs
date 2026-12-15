@@ -133,7 +133,7 @@ mod tests {
             },
             CleanResult {
                 target: "Broken Cache".into(),
-                category: CleanCategory::MacOS,
+                category: CleanCategory::System,
                 bytes: 0,
                 status: CleanStatus::Error("permission denied".into()),
             },
