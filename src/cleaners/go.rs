@@ -17,8 +17,8 @@ impl GoCleaner {
     /// Creates a cleaner by detecting `go` on `PATH` and querying `go env GOCACHE GOMODCACHE`.
     pub fn new() -> Self {
         let go_available = command_exists("go");
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        let cache_dirs = if go_available {
+        let home = dirs::home_dir().unwrap_or_default();
+        let cache_dirs = if go_available && !home.as_os_str().is_empty() {
             resolve_go_cache_dirs(&home)
         } else {
             Vec::new()
@@ -56,12 +56,12 @@ fn parse_go_env_paths(output: &str, home: &Path) -> Vec<PathBuf> {
     let mut lines = output.lines().map(str::trim);
     let gocache = lines
         .next()
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("off"))
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join("Library/Caches/go-build"));
     let gomodcache = lines
         .next()
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("off"))
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join("go/pkg/mod"));
 
@@ -190,6 +190,28 @@ mod tests {
             partial,
             vec![PathBuf::from("/custom/gocache"), home.join("go/pkg/mod")]
         );
+
+        let off_cache = parse_go_env_paths("off\n/custom/modcache\n", home);
+        assert_eq!(
+            off_cache,
+            vec![
+                home.join("Library/Caches/go-build"),
+                PathBuf::from("/custom/modcache")
+            ]
+        );
+    }
+
+    #[test]
+    fn go_cleaner_fails_closed_when_allowed_root_is_empty() {
+        let home = tempfile::tempdir().unwrap();
+        let gocache = home.path().join("go-build");
+        std::fs::create_dir_all(&gocache).unwrap();
+        std::fs::write(gocache.join("obj"), vec![0u8; 256]).unwrap();
+
+        let cleaner = GoCleaner::with_paths(true, vec![gocache.clone()], PathBuf::new());
+        let res = cleaner.clean(DeleteMode::Trash);
+        assert!(matches!(res.status, CleanStatus::Error(_)));
+        assert!(gocache.join("obj").exists());
     }
 
     #[test]

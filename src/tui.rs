@@ -4,7 +4,7 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -81,12 +81,19 @@ impl TerminalGuard {
         let original_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |panic_info| {
             let _ = disable_raw_mode();
-            let _ = execute!(io::stdout(), LeaveAlternateScreen);
+            let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
             original_hook(panic_info);
         }));
 
         let backend = CrosstermBackend::new(stdout);
-        let terminal = Terminal::new(backend)?;
+        let terminal = match Terminal::new(backend) {
+            Ok(t) => t,
+            Err(err) => {
+                let _ = disable_raw_mode();
+                let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+                return Err(err.into());
+            }
+        };
         Ok(Self { terminal })
     }
 }
@@ -111,6 +118,7 @@ pub struct TuiApp {
     pub current_label: String,
     pub results: Vec<CleanResult>,
     pub elapsed: Duration,
+    pub summary_scroll: u16,
 }
 
 impl TuiApp {
@@ -127,6 +135,7 @@ impl TuiApp {
             current_label: String::new(),
             results: Vec::new(),
             elapsed: Duration::ZERO,
+            summary_scroll: 0,
         }
     }
 
@@ -199,16 +208,76 @@ impl TuiApp {
         self.items.iter().filter(|item| item.selected).count()
     }
 
-    /// Processes a key press and returns the resulting `TuiAction`.
+    /// Processes a key press without modifiers and returns the resulting `TuiAction`.
+    #[cfg(test)]
     pub fn handle_key(&mut self, code: KeyCode) -> TuiAction {
+        self.handle_key_event(code, KeyModifiers::NONE)
+    }
+
+    /// Processes a key press with modifiers and returns the resulting `TuiAction`.
+    pub fn handle_key_event(&mut self, code: KeyCode, modifiers: KeyModifiers) -> TuiAction {
+        if modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(code, KeyCode::Char('c') | KeyCode::Char('C'))
+        {
+            return match self.screen {
+                TuiScreen::Checklist | TuiScreen::ConfirmModal | TuiScreen::Summary => {
+                    TuiAction::Quit
+                }
+                TuiScreen::Cleaning => TuiAction::None,
+            };
+        }
+
         match self.screen {
             TuiScreen::Checklist => self.handle_checklist_key(code),
             TuiScreen::ConfirmModal => self.handle_confirm_key(code),
             TuiScreen::Cleaning => TuiAction::None,
             TuiScreen::Summary => match code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.summary_scroll = self.summary_scroll.saturating_sub(1);
+                    TuiAction::None
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    let max_scroll = self.results.len().saturating_add(1) as u16;
+                    if self.summary_scroll < max_scroll {
+                        self.summary_scroll = self.summary_scroll.saturating_add(1);
+                    }
+                    TuiAction::None
+                }
                 KeyCode::Enter | KeyCode::Char('q') | KeyCode::Esc => TuiAction::Quit,
                 _ => TuiAction::None,
             },
+        }
+    }
+
+    fn poll_progress(&mut self, rx: &mpsc::Receiver<CleanProgress>) -> bool {
+        loop {
+            match rx.try_recv() {
+                Ok(CleanProgress::Started { label }) => {
+                    self.current_label = label;
+                }
+                Ok(CleanProgress::ItemDone { result }) => {
+                    self.progress_done += 1;
+                    self.results.push(result);
+                }
+                Ok(CleanProgress::Finished { elapsed }) => {
+                    self.elapsed = elapsed;
+                    self.screen = TuiScreen::Summary;
+                    return true;
+                }
+                Err(mpsc::TryRecvError::Empty) => return false,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.results.push(CleanResult {
+                        target: "Cleaning Worker".to_string(),
+                        category: CleanCategory::Project,
+                        bytes: 0,
+                        status: CleanStatus::Error(
+                            "cleaning worker terminated unexpectedly".to_string(),
+                        ),
+                    });
+                    self.screen = TuiScreen::Summary;
+                    return true;
+                }
+            }
         }
     }
 
@@ -312,24 +381,7 @@ pub fn run_tui(cli: &Cli) -> anyhow::Result<()> {
 
     loop {
         if let Some(rx) = &progress_rx {
-            let mut finished = false;
-            while let Ok(msg) = rx.try_recv() {
-                match msg {
-                    CleanProgress::Started { label } => {
-                        app.current_label = label;
-                    }
-                    CleanProgress::ItemDone { result } => {
-                        app.progress_done += 1;
-                        app.results.push(result);
-                    }
-                    CleanProgress::Finished { elapsed } => {
-                        app.elapsed = elapsed;
-                        app.screen = TuiScreen::Summary;
-                        finished = true;
-                    }
-                }
-            }
-            if finished {
+            if app.poll_progress(rx) {
                 progress_rx = None;
             }
         }
@@ -341,7 +393,7 @@ pub fn run_tui(cli: &Cli) -> anyhow::Result<()> {
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
-                match app.handle_key(key.code) {
+                match app.handle_key_event(key.code, key.modifiers) {
                     TuiAction::Quit => break,
                     TuiAction::StartCleaning => {
                         let selected: Vec<TuiItem> =
@@ -350,6 +402,7 @@ pub fn run_tui(cli: &Cli) -> anyhow::Result<()> {
                         app.progress_total = selected.len();
                         app.current_label.clear();
                         app.results.clear();
+                        app.summary_scroll = 0;
                         progress_rx = Some(spawn_cleaning_worker(
                             Arc::clone(&cleaners),
                             selected,
@@ -490,6 +543,8 @@ fn draw_checklist(frame: &mut Frame, area: Rect, app: &TuiApp) {
         }
 
         let checkbox = if item.selected { "[x]" } else { "[ ]" };
+        let label_width = (area.width as usize).saturating_sub(18).clamp(8, 60);
+        let display_label = truncate_label(&item.label, label_width);
         let line = Line::from(vec![
             Span::styled(
                 format!(" {checkbox} "),
@@ -499,7 +554,7 @@ fn draw_checklist(frame: &mut Frame, area: Rect, app: &TuiApp) {
                     Color::DarkGray
                 }),
             ),
-            Span::raw(format!("{:<40} ", item.label)),
+            Span::raw(format!("{display_label:<width$} ", width = label_width)),
             Span::styled(
                 format!("{:>10}", format_bytes(item.size)),
                 Style::default().fg(Color::Yellow),
@@ -528,7 +583,7 @@ fn draw_bottom_bar(frame: &mut Frame, area: Rect, screen: TuiScreen) {
         }
         TuiScreen::ConfirmModal => "Enter/y confirm | Esc/n cancel",
         TuiScreen::Cleaning => "Cleaning in progress...",
-        TuiScreen::Summary => "Enter or q to exit",
+        TuiScreen::Summary => "↑/↓ scroll | Enter or q to exit",
     };
 
     let bar = Paragraph::new(text)
@@ -651,28 +706,34 @@ fn draw_summary(frame: &mut Frame, area: Rect, app: &TuiApp) {
 
     let summary = Paragraph::new(lines)
         .block(Block::default().title(" Summary ").borders(Borders::ALL))
-        .wrap(Wrap { trim: true });
+        .wrap(Wrap { trim: true })
+        .scroll((app.summary_scroll, 0));
     frame.render_widget(summary, area);
 }
 
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(area);
+fn truncate_label(label: &str, max_chars: usize) -> String {
+    if label.chars().count() <= max_chars {
+        return label.to_string();
+    }
+    if max_chars <= 3 {
+        return label.chars().take(max_chars).collect();
+    }
+    let mut truncated: String = label.chars().take(max_chars - 3).collect();
+    truncated.push_str("...");
+    truncated
+}
 
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical[1])[1]
+fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
+    let target_height = (area.height * percent_y / 100)
+        .max(10)
+        .min(area.height);
+    let target_width = (area.width * percent_x / 100)
+        .max(46)
+        .min(area.width);
+
+    let y = area.y + area.height.saturating_sub(target_height) / 2;
+    let x = area.x + area.width.saturating_sub(target_width) / 2;
+    Rect::new(x, y, target_width, target_height)
 }
 
 #[cfg(test)]
@@ -779,5 +840,95 @@ mod tests {
         assert_eq!(app.handle_key(KeyCode::Enter), TuiAction::None);
         assert_eq!(app.screen, TuiScreen::Checklist);
         assert_eq!(app.handle_key(KeyCode::Char('q')), TuiAction::Quit);
+    }
+
+    #[test]
+    fn tui_ctrl_c_quits_except_during_cleaning() {
+        let items = vec![TuiItem {
+            label: "Go Cache".into(),
+            category: CleanCategory::Go,
+            size: 128,
+            selected: true,
+            source: ItemSource::CleanerIndex(0),
+        }];
+        let mut app = TuiApp::new(items, DeleteMode::DryRun);
+
+        assert_eq!(
+            app.handle_key_event(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            TuiAction::Quit
+        );
+
+        app.screen = TuiScreen::ConfirmModal;
+        assert_eq!(
+            app.handle_key_event(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            TuiAction::Quit
+        );
+
+        app.screen = TuiScreen::Summary;
+        assert_eq!(
+            app.handle_key_event(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            TuiAction::Quit
+        );
+
+        app.screen = TuiScreen::Cleaning;
+        assert_eq!(
+            app.handle_key_event(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            TuiAction::None
+        );
+    }
+
+    #[test]
+    fn tui_worker_disconnect_transitions_to_summary_with_error() {
+        let mut app = TuiApp::new(Vec::new(), DeleteMode::Permanent);
+        app.screen = TuiScreen::Cleaning;
+
+        let (tx, rx) = mpsc::channel::<CleanProgress>();
+        drop(tx);
+
+        assert!(app.poll_progress(&rx));
+        assert_eq!(app.screen, TuiScreen::Summary);
+        assert_eq!(app.results.len(), 1);
+        assert!(matches!(app.results[0].status, CleanStatus::Error(_)));
+    }
+
+    #[test]
+    fn tui_summary_scrolling() {
+        let mut app = TuiApp::new(Vec::new(), DeleteMode::DryRun);
+        app.screen = TuiScreen::Summary;
+        app.results = (0..5)
+            .map(|i| CleanResult {
+                target: format!("target-{i}"),
+                category: CleanCategory::Project,
+                bytes: 100,
+                status: CleanStatus::DryRun,
+            })
+            .collect();
+
+        assert_eq!(app.summary_scroll, 0);
+        app.handle_key(KeyCode::Up);
+        assert_eq!(app.summary_scroll, 0);
+
+        app.handle_key(KeyCode::Down);
+        app.handle_key(KeyCode::Char('j'));
+        assert_eq!(app.summary_scroll, 2);
+
+        app.handle_key(KeyCode::Char('k'));
+        assert_eq!(app.summary_scroll, 1);
+
+        for _ in 0..20 {
+            app.handle_key(KeyCode::Down);
+        }
+        assert_eq!(app.summary_scroll, 6);
+    }
+
+    #[test]
+    fn tui_truncate_label_and_centered_rect_short_terminal() {
+        assert_eq!(truncate_label("short", 10), "short");
+        assert_eq!(truncate_label("very/long/project/target", 12), "very/long...");
+
+        let short_area = Rect::new(0, 0, 80, 14);
+        let modal = centered_rect(60, 40, short_area);
+        assert!(modal.height >= 10);
+        assert!(modal.width >= 46);
     }
 }

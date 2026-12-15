@@ -16,7 +16,7 @@ pub struct RustCleaner {
 impl RustCleaner {
     /// Creates a cleaner using `CARGO_HOME` (or `~/.cargo`) and `$HOME` as the safety root.
     pub fn new() -> Self {
-        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let home = dirs::home_dir().unwrap_or_default();
         let cargo_home = resolve_cargo_home(&home);
         Self {
             cargo_home,
@@ -167,6 +167,20 @@ mod tests {
         std::fs::write(reg_cache.join("a.crate"), vec![0u8; 64]).unwrap();
 
         let cleaner = RustCleaner::with_cargo_home(cargo, allowed_root.path().to_path_buf());
+        let res = cleaner.clean(DeleteMode::Permanent);
+        assert!(matches!(res.status, CleanStatus::Error(_)));
+        assert!(reg_cache.join("a.crate").exists());
+    }
+
+    #[test]
+    fn rust_cleaner_fails_closed_when_allowed_root_is_empty() {
+        let home = tempfile::tempdir().unwrap();
+        let cargo = home.path().join(".cargo");
+        let reg_cache = cargo.join("registry/cache");
+        std::fs::create_dir_all(&reg_cache).unwrap();
+        std::fs::write(reg_cache.join("a.crate"), vec![0u8; 64]).unwrap();
+
+        let cleaner = RustCleaner::with_cargo_home(cargo, PathBuf::new());
         let res = cleaner.clean(DeleteMode::Permanent);
         assert!(matches!(res.status, CleanStatus::Error(_)));
         assert!(reg_cache.join("a.crate").exists());

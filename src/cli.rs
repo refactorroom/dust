@@ -26,15 +26,15 @@ pub struct Cli {
     #[arg(long)]
     pub go: bool,
 
-    /// Clean Rust caches (cargo registry, git cache, and project target dirs)
+    /// Clean global Rust Cargo caches (`~/.cargo/registry` and `~/.cargo/git`)
     #[arg(long)]
     pub rust: bool,
 
-    /// Clean Node.js caches (npm, yarn, pnpm, and project node_modules)
+    /// Clean global Node.js package manager caches (npm, pnpm, and yarn)
     #[arg(long)]
     pub node: bool,
 
-    /// Clean macOS system and developer caches (Xcode, Homebrew, Logs, Caches)
+    /// Clean global macOS developer caches (Xcode DerivedData, Homebrew, and CocoaPods)
     #[arg(long)]
     pub macos: bool,
 
@@ -42,7 +42,7 @@ pub struct Cli {
     #[arg(long, value_name = "PATH")]
     pub projects: Option<PathBuf>,
 
-    /// Include aggressive caches (e.g. Xcode DerivedData, full cargo registry)
+    /// Include aggressive project build artifacts (.next, .nuxt, dist, build) under --projects
     #[arg(long)]
     pub aggressive: bool,
 
@@ -93,7 +93,16 @@ impl Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn help_text_describes_global_cleaners_and_aggressive_accurately() {
+        let help = Cli::command().render_help().to_string();
+        assert!(help.contains("~/.cargo/registry"));
+        assert!(help.contains("npm, pnpm, and yarn"));
+        assert!(help.contains("Xcode DerivedData, Homebrew, and CocoaPods"));
+        assert!(help.contains(".next, .nuxt, dist, build"));
+    }
 
     #[test]
     fn no_args_launches_tui() {

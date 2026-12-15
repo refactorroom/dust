@@ -186,12 +186,25 @@ pub fn safe_delete_path(path: &Path, mode: DeleteMode) -> Result<u64, DustError>
     safe_delete_path_within(path, mode, &home)
 }
 
+fn strip_trailing_slashes(path: &Path) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    let mut end = bytes.len();
+    while end > 1 && bytes[end - 1] == b'/' {
+        end -= 1;
+    }
+    PathBuf::from(std::ffi::OsStr::from_bytes(&bytes[..end]))
+}
+
 /// Safely deletes or previews `path` within `allowed_root` according to `mode`, returning bytes freed.
 pub fn safe_delete_path_within(
     path: &Path,
     mode: DeleteMode,
     allowed_root: &Path,
 ) -> Result<u64, DustError> {
+    let normalized = strip_trailing_slashes(path);
+    let path = normalized.as_path();
+
     let meta = std::fs::symlink_metadata(path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             DustError::NotFound(path.to_path_buf())
@@ -249,7 +262,6 @@ pub fn safe_clean_dir_contents_within(
     let canon_dir = is_safe_to_delete_within(dir, allowed_root)?;
     let mut total_freed = 0u64;
     let mut first_err: Option<DustError> = None;
-    let mut any_succeeded = false;
 
     for entry_res in std::fs::read_dir(&canon_dir)? {
         let entry = match entry_res {
@@ -265,7 +277,6 @@ pub fn safe_clean_dir_contents_within(
         match safe_delete_path_within(&entry.path(), mode, allowed_root) {
             Ok(freed) => {
                 total_freed += freed;
-                any_succeeded = true;
             }
             Err(err) => {
                 if first_err.is_none() {
@@ -275,10 +286,8 @@ pub fn safe_clean_dir_contents_within(
         }
     }
 
-    if !any_succeeded {
-        if let Some(err) = first_err {
-            return Err(err);
-        }
+    if let Some(err) = first_err {
+        return Err(err);
     }
 
     Ok(total_freed)
@@ -375,16 +384,65 @@ mod tests {
     #[test]
     fn latest_mtime_skips_excluded_dirs() {
         let tmp = tempfile::tempdir().unwrap();
-        let skip = tmp.path().join("node_modules");
-        std::fs::create_dir(&skip).unwrap();
-        std::fs::write(skip.join("pkg.js"), b"x").unwrap();
-
         let src = tmp.path().join("src");
         std::fs::create_dir(&src).unwrap();
         std::fs::write(src.join("main.rs"), b"fn main() {}").unwrap();
 
-        assert!(latest_mtime(tmp.path(), &["node_modules"]).is_some());
+        let skip = tmp.path().join("node_modules");
+        std::fs::create_dir(&skip).unwrap();
+
+        let before_pkg = latest_mtime(tmp.path(), &["node_modules"]).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(skip.join("pkg.js"), b"x").unwrap();
+
+        let with_skip = latest_mtime(tmp.path(), &["node_modules"]).unwrap();
+        assert_eq!(with_skip, before_pkg);
+
+        let without_skip = latest_mtime(tmp.path(), &[]).unwrap();
+        assert!(without_skip > with_skip);
         assert!(!is_older_than_days(tmp.path(), 1, &["node_modules"]));
+    }
+
+    #[test]
+    fn safe_clean_dir_contents_returns_err_on_partial_failure_after_cleaning_siblings() {
+        let home = tempfile::tempdir().unwrap();
+        let cache_dir = home.path().join("caches");
+        std::fs::create_dir(&cache_dir).unwrap();
+
+        let removable = cache_dir.join("removable.bin");
+        std::fs::write(&removable, vec![0u8; 64]).unwrap();
+
+        let locked_dir = cache_dir.join("locked");
+        std::fs::create_dir(&locked_dir).unwrap();
+        std::fs::write(locked_dir.join("inner.bin"), b"keep").unwrap();
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let err = safe_clean_dir_contents_within(&cache_dir, DeleteMode::Permanent, home.path())
+            .unwrap_err();
+        std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(matches!(err, DustError::Io(_)));
+        assert!(!removable.exists());
+        assert!(locked_dir.join("inner.bin").exists());
+    }
+
+    #[test]
+    fn safe_delete_strips_trailing_slash_before_symlink_metadata() {
+        let home = tempfile::tempdir().unwrap();
+        let target = home.path().join("real_dir");
+        std::fs::create_dir(&target).unwrap();
+        let keep = target.join("keep.txt");
+        std::fs::write(&keep, b"important").unwrap();
+
+        let link = home.path().join("dir_link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let link_with_slash = PathBuf::from(format!("{}/", link.display()));
+
+        let freed =
+            safe_delete_path_within(&link_with_slash, DeleteMode::Permanent, home.path()).unwrap();
+        assert_eq!(freed, 0);
+        assert!(link.symlink_metadata().is_err());
+        assert!(keep.exists());
     }
 
     #[test]
