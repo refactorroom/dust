@@ -4,8 +4,8 @@ use crate::cleaners::{
     clean_dirs_with_mode, clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes,
     CleanCategory, CleanResult, Cleaner,
 };
-use crate::cli::DeleteMode;
 use crate::utils::command_exists;
+use crate::DeleteMode;
 
 fn home_relative_or_empty(rel: &str) -> (PathBuf, PathBuf) {
     match dirs::home_dir() {

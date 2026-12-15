@@ -40,3 +40,36 @@ app: cli
 	install -m 755 build/dust "$(APP)/MacOS/dust-cli"
 	swiftc -target $(shell uname -m)-apple-macosx14.0 -parse-as-library -O macos/*.swift -o "$(APP)/MacOS/Dust"
 	codesign --force --sign - build/Dust.app
+
+.PHONY: installer
+installer: app
+	sh macos/installer.sh
+
+.PHONY: architecture
+architecture: structure
+	$(CARGO) test --locked --no-default-features --test architecture
+	$(CARGO) test --locked --no-default-features --doc
+	$(CARGO) test --locked --bin dust --test cli
+
+.PHONY: help structure check fmt
+help:
+	@printf '%s\n' \
+	  'make structure     Check module layout and find orphan Rust files' \
+	  'make architecture  Check structure, library boundaries and frontend contracts' \
+	  'make check         Run structure, formatting, Clippy and all Rust tests' \
+	  'make fmt           Format Rust sources' \
+	  'make cli           Build the release CLI in build/dust' \
+	  'make app           Build the macOS app (default)' \
+	  'make universal     Build the CLI for Apple Silicon and Intel'
+
+structure:
+	$(CARGO) test --locked --no-default-features --test structure
+
+fmt:
+	$(CARGO) fmt --all
+
+check: structure
+	$(CARGO) fmt --all -- --check
+	$(CARGO) clippy --locked --all-targets -- -D warnings
+	$(CARGO) test --locked
+	$(CARGO) test --locked --no-default-features --test architecture

@@ -43,8 +43,11 @@ impl fmt::Display for ArtifactKind {
 /// Configuration controlling local project artifact scanning.
 #[derive(Debug, Clone)]
 pub struct ScanConfig {
+    /// Directory to search.
     pub root: PathBuf,
+    /// Include additional build outputs.
     pub aggressive: bool,
+    /// Optional minimum project inactivity in days.
     pub older_than_days: Option<u64>,
 }
 

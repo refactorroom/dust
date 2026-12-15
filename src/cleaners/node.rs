@@ -4,8 +4,8 @@ use crate::cleaners::{
     clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes, CleanCategory,
     CleanResult, Cleaner,
 };
-use crate::cli::DeleteMode;
 use crate::utils::{command_exists, run_command_capture};
+use crate::DeleteMode;
 
 #[derive(Debug)]
 struct NodeCleanerSpec {

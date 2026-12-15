@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime};
 
 use walkdir::WalkDir;
 
-use crate::cli::DeleteMode;
+use crate::DeleteMode;
 
 const SECONDS_PER_DAY: u64 = 86_400;
 const BLOCKED_PREFIXES: &[&str] = &["/System", "/Applications", "/usr"];
@@ -303,7 +303,7 @@ pub fn safe_clean_dir_contents(dir: &Path, mode: DeleteMode) -> Result<u64, Dust
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::DeleteMode;
+    use crate::DeleteMode;
     use std::path::Path;
 
     #[test]

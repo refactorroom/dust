@@ -7,8 +7,8 @@ use comfy_table::presets::UTF8_FULL;
 use comfy_table::{Cell, CellAlignment, Table};
 use indicatif::{ProgressBar, ProgressStyle};
 
-use crate::cleaners::{CleanResult, CleanStatus};
-use crate::cli::DeleteMode;
+use dust::DeleteMode;
+use dust::{CleanResult, CleanStatus};
 
 /// Formats a byte count using binary IEC units (KiB, MiB, GiB).
 pub fn format_bytes(bytes: u64) -> String {
@@ -107,8 +107,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::cleaners::{CleanCategory, CleanResult, CleanStatus};
-    use crate::cli::DeleteMode;
+    use dust::DeleteMode;
+    use dust::{CleanCategory, CleanResult, CleanStatus};
 
     #[test]
     fn summary_table_contains_required_columns_and_statuses() {

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use crate::cleaners::{
     clean_dirs_within, sum_existing_dir_sizes, CleanCategory, CleanResult, CleanStatus, Cleaner,
 };
-use crate::cli::DeleteMode;
 use crate::utils::{command_exists, run_command_capture};
+use crate::DeleteMode;
 
 /// Cleans Go build cache (`GOCACHE`) and module cache (`GOMODCACHE`).
 pub struct GoCleaner {

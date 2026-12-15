@@ -6,7 +6,13 @@ See which developer caches take up the most space on your Mac. Clean one cache o
 
 ![The dust app scanning sample caches, showing a size breakdown and highlighting individual rows](docs/images/dust.gif)
 
-## Open the macOS app
+## Install Dust on macOS
+
+On an Apple Silicon Mac running macOS 14 or later, open `Dust-0.1.1-macOS-arm64.pkg` and follow the steps in Installer. Quit Dust first if you are upgrading. The package installs `/Applications/Dust.app` and leaves your caches and shell commands alone.
+
+The local installer is unsigned and has not been notarized by Apple. If macOS blocks it, you can build the app from source.
+
+## Build from source
 
 Build on macOS 14 or later with the Xcode Command Line Tools and a stable [Rust toolchain](https://rustup.rs/).
 
@@ -14,6 +20,8 @@ Build on macOS 14 or later with the Xcode Command Line Tools and a stable [Rust 
 make build
 open ./build/Dust.app
 ```
+
+Run `make installer` to create a package for your Mac’s architecture and a matching SHA-256 checksum in `build/`.
 
 Dust scans global developer caches when it opens. Hover over a row to see its share of the total. Click **Clean** for one cache or **Clean All** for every cache listed. Review the names and estimated size before choosing **Move to Trash**. Disk space becomes available when you empty Trash.
 
@@ -97,7 +105,15 @@ Project scans skip symlinks. For direct filesystem cleanup, dust checks that pat
 
 ## Development
 
-Run `cargo test` to check the cleaners, scanner, interactive controls and CLI.
+See [Dust architecture](architecture.md) for the source tree and [the harness guide](docs/architecture.md) for module conventions.
+
+| Command | Use it to |
+| --- | --- |
+| `make help` | List development and build commands |
+| `make structure` | Find missing, duplicate or unregistered Rust modules |
+| `make architecture` | Check structure, library isolation and frontend behavior |
+| `make fmt` | Apply rustfmt |
+| `make check` | Check structure, formatting, Clippy and the full Rust test suite |
 
 To build a universal binary for Apple Silicon and Intel, install both Rust targets and run the Makefile's universal build.
 

@@ -1,21 +1,28 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::cli::DeleteMode;
-use crate::utils::{dir_size, run_command_capture, safe_clean_dir_contents_within, safe_delete_path};
+use crate::utils::{
+    dir_size, run_command_capture, safe_clean_dir_contents_within, safe_delete_path,
+};
+use crate::{Caches, DeleteMode};
 
-pub mod go;
-pub mod macos;
-pub mod node;
-pub mod rust;
+mod go;
+mod macos;
+mod node;
+mod rust;
 
 /// High-level category of a cache cleaner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CleanCategory {
+    /// Go caches.
     Go,
+    /// Cargo caches.
     Rust,
+    /// Node package manager caches.
     Node,
+    /// macOS developer caches.
     MacOS,
+    /// Project build artifacts.
     Project,
 }
 
@@ -34,18 +41,26 @@ impl fmt::Display for CleanCategory {
 /// Outcome of running a cleaner on a target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CleanStatus {
+    /// Cleanup succeeded.
     Freed,
+    /// Preview only.
     DryRun,
+    /// Unavailable target and reason.
     Skipped(String),
+    /// Cleanup failure and reason.
     Error(String),
 }
 
 /// Summary produced by a cleaner execution or dry-run preview.
 #[derive(Debug, Clone)]
 pub struct CleanResult {
+    /// Cache name or full project artifact path.
     pub target: String,
+    /// Target family.
     pub category: CleanCategory,
+    /// Measured or reclaimed bytes.
     pub bytes: u64,
+    /// Outcome of this operation.
     pub status: CleanStatus,
 }
 
@@ -58,31 +73,26 @@ pub trait Cleaner: Send + Sync {
     fn clean(&self, mode: DeleteMode) -> CleanResult;
 }
 
-/// Builds the selected set of registered cleaners according to CLI category flags.
-pub fn build_cleaners(go: bool, rust: bool, node: bool, macos: bool) -> Vec<Box<dyn Cleaner>> {
+/// Builds the selected set of registered cleaners by category.
+pub fn build_cleaners(caches: Caches) -> Vec<Box<dyn Cleaner>> {
     let mut cleaners: Vec<Box<dyn Cleaner>> = Vec::new();
-    if go {
+    if caches.go {
         cleaners.push(Box::new(go::GoCleaner::new()));
     }
-    if rust {
+    if caches.rust {
         cleaners.push(Box::new(rust::RustCleaner::new()));
     }
-    if node {
+    if caches.node {
         cleaners.push(Box::new(node::NpmCleaner::new()));
         cleaners.push(Box::new(node::PnpmCleaner::new()));
         cleaners.push(Box::new(node::YarnCleaner::new()));
     }
-    if macos {
+    if caches.macos {
         cleaners.push(Box::new(macos::XcodeDerivedDataCleaner::new()));
         cleaners.push(Box::new(macos::HomebrewCleaner::new()));
         cleaners.push(Box::new(macos::CocoaPodsCleaner::new()));
     }
     cleaners
-}
-
-/// Returns all registered cleaners.
-pub fn all_cleaners() -> Vec<Box<dyn Cleaner>> {
-    build_cleaners(true, true, true, true)
 }
 
 /// Cleans a single discovered project artifact directory according to `mode`.
@@ -227,30 +237,42 @@ mod tests {
     }
 
     #[test]
-    fn build_cleaners_respects_flags_and_all_cleaners_registers_all_eight() {
-        assert!(build_cleaners(false, false, false, false).is_empty());
+    fn registry_respects_selection_and_preserves_order() {
+        assert!(build_cleaners(Caches::default()).is_empty());
 
-        let only_go = build_cleaners(true, false, false, false);
+        let only_go = build_cleaners(Caches {
+            go: true,
+            ..Caches::default()
+        });
         assert_eq!(only_go.len(), 1);
         assert_eq!(only_go[0].category(), CleanCategory::Go);
 
-        let only_rust = build_cleaners(false, true, false, false);
+        let only_rust = build_cleaners(Caches {
+            rust: true,
+            ..Caches::default()
+        });
         assert_eq!(only_rust.len(), 1);
         assert_eq!(only_rust[0].category(), CleanCategory::Rust);
 
-        let only_node = build_cleaners(false, false, true, false);
+        let only_node = build_cleaners(Caches {
+            node: true,
+            ..Caches::default()
+        });
         assert_eq!(only_node.len(), 3);
         assert!(only_node
             .iter()
             .all(|c| c.category() == CleanCategory::Node));
 
-        let only_macos = build_cleaners(false, false, false, true);
+        let only_macos = build_cleaners(Caches {
+            macos: true,
+            ..Caches::default()
+        });
         assert_eq!(only_macos.len(), 3);
         assert!(only_macos
             .iter()
             .all(|c| c.category() == CleanCategory::MacOS));
 
-        let all = all_cleaners();
+        let all = build_cleaners(Caches::ALL);
         assert_eq!(all.len(), 8);
         assert_eq!(all[0].category(), CleanCategory::Go);
         assert_eq!(all[1].category(), CleanCategory::Rust);

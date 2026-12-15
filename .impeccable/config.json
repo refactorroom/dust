@@ -1,0 +1,44 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "site/index.html"
+        ],
+        "createdAt": "2026-12-15T15:53:21.087Z",
+        "reason": "Codex review: section backgrounds span the screen intentionally. Inner wrap insets measured 24px on mobile and 80px on desktop, with space below the text."
+      },
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "site/index.html"
+        ],
+        "createdAt": "2026-12-15T15:53:21.155Z",
+        "reason": "Codex review: ly-live is an unused kit selector absent from rendered Dust HTML. Terminal window dots are static."
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "site/index.html"
+        ],
+        "createdAt": "2026-12-15T15:53:21.208Z",
+        "reason": "Codex review: the app window casts an offset shadow 18px below it on a light blue surface. The rendered document is light and the dark terminal has no glow."
+      },
+      {
+        "rule": "radial-halo",
+        "value": "*",
+        "files": [
+          "site/index.html"
+        ],
+        "createdAt": "2026-12-15T15:53:21.258Z",
+        "reason": "Codex review: the rendered page is light. The soft footer tint belongs to the selected background treatment and no gradient halo appears on the dark terminal."
+      }
+    ]
+  }
+}

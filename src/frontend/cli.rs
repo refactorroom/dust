@@ -1,14 +1,11 @@
 use std::path::PathBuf;
+use std::time::Instant;
 
 use clap::Parser;
 
-/// Controls how matched cache paths are handled during cleaning.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeleteMode {
-    DryRun,
-    Permanent,
-    Trash,
-}
+use dust::{Caches, CleanStatus, DeleteMode, Plan, ScanConfig};
+
+use crate::ui;
 
 /// Command-line arguments for `dust`.
 #[derive(Parser, Debug, Clone)]
@@ -75,6 +72,26 @@ pub struct Cli {
 }
 
 impl Cli {
+    fn caches(&self) -> Caches {
+        if self.all {
+            return Caches::ALL;
+        }
+        Caches {
+            go: self.go,
+            rust: self.rust,
+            node: self.node,
+            macos: self.macos,
+        }
+    }
+
+    pub(crate) fn projects_config(&self) -> Option<ScanConfig> {
+        self.projects.as_ref().map(|root| ScanConfig {
+            root: root.clone(),
+            aggressive: self.aggressive,
+            older_than_days: self.older_than,
+        })
+    }
+
     /// Returns true if any explicit category cleaner flag was provided.
     pub fn has_any_cleaner_flag(&self) -> bool {
         self.all || self.go || self.rust || self.node || self.macos
@@ -95,6 +112,47 @@ impl Cli {
             DeleteMode::Permanent
         }
     }
+}
+
+pub(crate) fn run_cli(cli: &Cli) -> anyhow::Result<()> {
+    let start = Instant::now();
+    let mode = cli.delete_mode();
+    let spinner = ui::create_spinner("Scanning caches and project artifacts...");
+
+    let plan = Plan::scan(cli.caches(), cli.projects_config().as_ref());
+    for result in &plan.skipped {
+        if let CleanStatus::Skipped(reason) = &result.status {
+            spinner.suspend(|| ui::print_skip(&result.target, reason));
+        }
+    }
+    spinner.finish_and_clear();
+
+    let actionable_count = plan.targets.len();
+    if mode != DeleteMode::DryRun
+        && !cli.yes
+        && actionable_count > 0
+        && !ui::confirm_execution(plan.estimated_bytes(), actionable_count, mode)?
+    {
+        println!("Aborted.");
+        return Ok(());
+    }
+
+    let mut results = plan.skipped;
+    results.extend(plan.targets.iter().map(|target| target.execute(mode)));
+
+    let total_bytes: u64 = results
+        .iter()
+        .filter(|r| matches!(r.status, CleanStatus::Freed | CleanStatus::DryRun))
+        .map(|r| r.bytes)
+        .sum();
+
+    println!("{}", ui::render_summary_table(&results));
+    println!(
+        "{}",
+        ui::format_footer(total_bytes, start.elapsed(), mode == DeleteMode::DryRun)
+    );
+
+    Ok(())
 }
 
 #[cfg(test)]

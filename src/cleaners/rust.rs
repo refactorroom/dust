@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use crate::cleaners::{
     clean_dirs_within, sum_existing_dir_sizes, CleanCategory, CleanResult, CleanStatus, Cleaner,
 };
-use crate::cli::DeleteMode;
+use crate::DeleteMode;
 
 const CACHE_SUBDIRS: [&str; 4] = ["registry/cache", "registry/src", "git/checkouts", "git/db"];
 

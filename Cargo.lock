@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "dust"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -333,6 +333,7 @@ dependencies = [
  "indicatif",
  "ratatui",
  "rayon",
+ "syn 2.0.119",
  "tempfile",
  "thiserror 2.0.21",
  "trash",

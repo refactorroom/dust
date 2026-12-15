@@ -124,5 +124,16 @@ fn desktop_filters_by_name_and_rejects_unconfirmed_changes() {
     assert!(!run(&["--cache", "Unknown", "--trash", "--yes"])
         .status
         .success());
-    assert!(cache.join("example").exists());
+    let mixed = run(&[
+        "--cache",
+        "Rust Cargo Cache",
+        "--cache",
+        "Unknown",
+        "--trash",
+        "--yes",
+    ]);
+    assert!(!mixed.status.success());
+    assert!(mixed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&mixed.stderr).contains("Unknown cache"));
+    assert_eq!(std::fs::read(cache.join("example")).unwrap(), b"sample");
 }
