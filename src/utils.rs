@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -49,6 +47,7 @@ fn resolve_home_dir(for_path: &Path) -> Result<PathBuf, DustError> {
 }
 
 /// Validates that `path` is safe to delete within the current user's `$HOME` directory.
+#[allow(dead_code)]
 pub fn is_safe_to_delete(path: &Path) -> Result<PathBuf, DustError> {
     let home = resolve_home_dir(path)?;
     is_safe_to_delete_within(path, &home)
@@ -286,6 +285,7 @@ pub fn safe_clean_dir_contents_within(
 }
 
 /// Safely cleans all entries inside `dir` within `$HOME` without removing `dir` itself.
+#[allow(dead_code)]
 pub fn safe_clean_dir_contents(dir: &Path, mode: DeleteMode) -> Result<u64, DustError> {
     let home = resolve_home_dir(dir)?;
     safe_clean_dir_contents_within(dir, mode, &home)
@@ -351,8 +351,8 @@ mod tests {
         std::fs::create_dir(&nested).unwrap();
         std::fs::write(nested.join("two.bin"), vec![0u8; 64]).unwrap();
 
-        let dry = safe_clean_dir_contents_within(&cache_dir, DeleteMode::DryRun, home.path())
-            .unwrap();
+        let dry =
+            safe_clean_dir_contents_within(&cache_dir, DeleteMode::DryRun, home.path()).unwrap();
         assert_eq!(dry, 192);
         assert!(cache_dir.exists());
         assert!(nested.exists());

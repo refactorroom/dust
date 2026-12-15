@@ -48,6 +48,7 @@ impl XcodeDerivedDataCleaner {
     }
 
     /// Creates a cleaner with explicit DerivedData path and safety root (used in tests).
+    #[cfg(test)]
     pub fn with_path(path: PathBuf, allowed_root: PathBuf) -> Self {
         Self { path, allowed_root }
     }
@@ -107,6 +108,7 @@ impl HomebrewCleaner {
     }
 
     /// Creates a cleaner with explicit `brew` availability, cache path, and safety root (used in tests).
+    #[cfg(test)]
     pub fn with_config(brew_available: bool, cache_dir: PathBuf, allowed_root: PathBuf) -> Self {
         Self {
             brew_available,
@@ -175,6 +177,7 @@ impl CocoaPodsCleaner {
     }
 
     /// Creates a cleaner with explicit CocoaPods cache path and safety root (used in tests).
+    #[cfg(test)]
     pub fn with_path(path: PathBuf, allowed_root: PathBuf) -> Self {
         Self { path, allowed_root }
     }

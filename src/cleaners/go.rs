@@ -31,6 +31,7 @@ impl GoCleaner {
     }
 
     /// Creates a cleaner with explicit availability, cache directories, and safety root (used in tests).
+    #[cfg(test)]
     pub fn with_paths(go_available: bool, cache_dirs: Vec<PathBuf>, allowed_root: PathBuf) -> Self {
         Self {
             go_available,

@@ -1,6 +1,7 @@
 mod cleaners;
 mod cli;
 mod scanner;
+mod tui;
 mod ui;
 mod utils;
 
@@ -8,16 +9,15 @@ use std::time::Instant;
 
 use clap::Parser;
 
-use crate::cleaners::{CleanCategory, CleanResult, CleanStatus, Cleaner};
+use crate::cleaners::{clean_project_path, CleanStatus, Cleaner};
 use crate::cli::{Cli, DeleteMode};
 use crate::scanner::{scan_projects, ProjectArtifact, ScanConfig};
-use crate::utils::safe_delete_path;
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     if cli.should_launch_tui() {
-        anyhow::bail!("TUI mode is not yet wired; pass a cleaner flag or --projects");
+        return tui::run_tui(&cli);
     }
 
     run_cli(&cli)
@@ -82,7 +82,7 @@ fn run_cli(cli: &Cli) -> anyhow::Result<()> {
     }
 
     for artifact in &artifacts {
-        results.push(clean_project_artifact(artifact, mode));
+        results.push(clean_project_path(&artifact.path, mode));
     }
 
     let total_bytes: u64 = results
@@ -98,26 +98,4 @@ fn run_cli(cli: &Cli) -> anyhow::Result<()> {
     );
 
     Ok(())
-}
-
-fn clean_project_artifact(artifact: &ProjectArtifact, mode: DeleteMode) -> CleanResult {
-    let target = artifact.path.display().to_string();
-    match safe_delete_path(&artifact.path, mode) {
-        Ok(bytes) => CleanResult {
-            target,
-            category: CleanCategory::Project,
-            bytes,
-            status: if mode == DeleteMode::DryRun {
-                CleanStatus::DryRun
-            } else {
-                CleanStatus::Freed
-            },
-        },
-        Err(err) => CleanResult {
-            target,
-            category: CleanCategory::Project,
-            bytes: 0,
-            status: CleanStatus::Error(err.to_string()),
-        },
-    }
 }

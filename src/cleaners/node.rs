@@ -70,6 +70,7 @@ impl NodeCleanerInner {
         }
     }
 
+    #[cfg(test)]
     fn with_config(
         spec: &'static NodeCleanerSpec,
         available: bool,
@@ -134,6 +135,7 @@ impl NpmCleaner {
     }
 
     /// Creates a cleaner with explicit availability, cache directory, and safety root (used in tests).
+    #[cfg(test)]
     pub fn with_config(available: bool, cache_dir: Option<PathBuf>, allowed_root: PathBuf) -> Self {
         Self(NodeCleanerInner::with_config(
             &NPM_SPEC,
@@ -182,6 +184,7 @@ impl PnpmCleaner {
     }
 
     /// Creates a cleaner with explicit availability, store directory, and safety root (used in tests).
+    #[cfg(test)]
     pub fn with_config(available: bool, cache_dir: Option<PathBuf>, allowed_root: PathBuf) -> Self {
         Self(NodeCleanerInner::with_config(
             &PNPM_SPEC,
@@ -230,6 +233,7 @@ impl YarnCleaner {
     }
 
     /// Creates a cleaner with explicit availability, cache directory, and safety root (used in tests).
+    #[cfg(test)]
     pub fn with_config(available: bool, cache_dir: Option<PathBuf>, allowed_root: PathBuf) -> Self {
         Self(NodeCleanerInner::with_config(
             &YARN_SPEC,

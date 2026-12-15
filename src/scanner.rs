@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -54,7 +52,9 @@ pub struct ScanConfig {
 #[derive(Debug, Clone)]
 pub struct ProjectArtifact {
     pub path: PathBuf,
+    #[allow(dead_code)]
     pub project_root: PathBuf,
+    #[allow(dead_code)]
     pub kind: ArtifactKind,
     pub size: u64,
 }

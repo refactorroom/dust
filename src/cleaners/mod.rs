@@ -1,10 +1,8 @@
-#![allow(dead_code)]
-
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::cli::DeleteMode;
-use crate::utils::{dir_size, run_command_capture, safe_clean_dir_contents_within};
+use crate::utils::{dir_size, run_command_capture, safe_clean_dir_contents_within, safe_delete_path};
 
 pub mod go;
 pub mod macos;
@@ -85,6 +83,29 @@ pub fn build_cleaners(go: bool, rust: bool, node: bool, macos: bool) -> Vec<Box<
 /// Returns all registered cleaners.
 pub fn all_cleaners() -> Vec<Box<dyn Cleaner>> {
     build_cleaners(true, true, true, true)
+}
+
+/// Cleans a single discovered project artifact directory according to `mode`.
+pub fn clean_project_path(path: &Path, mode: DeleteMode) -> CleanResult {
+    let target = path.display().to_string();
+    match safe_delete_path(path, mode) {
+        Ok(bytes) => CleanResult {
+            target,
+            category: CleanCategory::Project,
+            bytes,
+            status: if mode == DeleteMode::DryRun {
+                CleanStatus::DryRun
+            } else {
+                CleanStatus::Freed
+            },
+        },
+        Err(err) => CleanResult {
+            target,
+            category: CleanCategory::Project,
+            bytes: 0,
+            status: CleanStatus::Error(err.to_string()),
+        },
+    }
 }
 
 pub(crate) fn sum_existing_dir_sizes(dirs: &[PathBuf]) -> u64 {

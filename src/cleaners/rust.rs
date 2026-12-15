@@ -25,6 +25,7 @@ impl RustCleaner {
     }
 
     /// Creates a cleaner with explicit Cargo home and safety root paths (used in tests).
+    #[cfg(test)]
     pub fn with_cargo_home(cargo_home: PathBuf, allowed_root: PathBuf) -> Self {
         Self {
             cargo_home,
