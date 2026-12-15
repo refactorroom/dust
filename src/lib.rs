@@ -41,6 +41,8 @@ pub struct Caches {
     pub rust: bool,
     /// JavaScript package manager caches.
     pub node: bool,
+    /// Python package manager caches (pip, uv, and Poetry).
+    pub python: bool,
     /// OS-native developer caches (macOS, Linux, or Windows).
     pub system: bool,
 }
@@ -51,6 +53,7 @@ impl Caches {
         go: true,
         rust: true,
         node: true,
+        python: true,
         system: true,
     };
 }

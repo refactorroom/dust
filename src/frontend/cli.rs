@@ -38,6 +38,10 @@ pub struct Cli {
     #[arg(long)]
     pub node: bool,
 
+    /// Clean global Python package manager caches (pip, uv, and Poetry)
+    #[arg(long)]
+    pub python: bool,
+
     /// Clean OS-specific developer and system caches (macOS: Xcode DerivedData, Homebrew, and CocoaPods; Linux: Linuxbrew, Flatpak, XDG; Windows: NuGet, Scoop, Chocolatey, WinGet)
     #[arg(long, alias = "macos")]
     pub system: bool,
@@ -80,6 +84,7 @@ impl Cli {
             go: self.go,
             rust: self.rust,
             node: self.node,
+            python: self.python,
             system: self.system,
         }
     }
@@ -94,7 +99,7 @@ impl Cli {
 
     /// Returns true if any explicit category cleaner flag was provided.
     pub fn has_any_cleaner_flag(&self) -> bool {
-        self.all || self.go || self.rust || self.node || self.system
+        self.all || self.go || self.rust || self.node || self.python || self.system
     }
 
     /// Returns true when the interactive TUI should be launched.
@@ -165,6 +170,7 @@ mod tests {
         let help = Cli::command().render_help().to_string();
         assert!(help.contains("~/.cargo/registry"));
         assert!(help.contains("npm, pnpm, and yarn"));
+        assert!(help.contains("pip, uv, and Poetry"));
         assert!(help.contains("Xcode DerivedData, Homebrew, and CocoaPods"));
         assert!(help.contains(".next, .nuxt, dist, build"));
     }
@@ -201,5 +207,15 @@ mod tests {
         assert!(with_macos_alias.system);
         assert!(with_macos_alias.has_any_cleaner_flag());
         assert!(!with_macos_alias.should_launch_tui());
+    }
+
+    #[test]
+    fn python_flag_enables_python_cleaners_and_disables_default_tui() {
+        let cli = Cli::try_parse_from(["dust", "--python", "--dry-run"]).unwrap();
+        assert!(cli.python);
+        assert!(cli.has_any_cleaner_flag());
+        assert!(!cli.should_launch_tui());
+        assert!(cli.caches().python);
+        assert!(!cli.caches().go);
     }
 }

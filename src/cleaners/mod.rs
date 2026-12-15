@@ -12,6 +12,7 @@ mod linux;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod macos;
 mod node;
+mod python;
 mod rust;
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 mod windows;
@@ -25,6 +26,8 @@ pub enum CleanCategory {
     Rust,
     /// Node package manager caches.
     Node,
+    /// Python package manager caches.
+    Python,
     /// OS-native developer caches.
     System,
     /// Project build artifacts.
@@ -37,6 +40,7 @@ impl fmt::Display for CleanCategory {
             CleanCategory::Go => write!(f, "Go"),
             CleanCategory::Rust => write!(f, "Rust"),
             CleanCategory::Node => write!(f, "Node"),
+            CleanCategory::Python => write!(f, "Python"),
             CleanCategory::System => {
                 #[cfg(target_os = "macos")]
                 {
@@ -108,6 +112,11 @@ pub fn build_cleaners(caches: Caches) -> Vec<Box<dyn Cleaner>> {
         cleaners.push(Box::new(node::NpmCleaner::new()));
         cleaners.push(Box::new(node::PnpmCleaner::new()));
         cleaners.push(Box::new(node::YarnCleaner::new()));
+    }
+    if caches.python {
+        cleaners.push(Box::new(python::PipCleaner::new()));
+        cleaners.push(Box::new(python::UvCleaner::new()));
+        cleaners.push(Box::new(python::PoetryCleaner::new()));
     }
     if caches.system {
         #[cfg(target_os = "macos")]
@@ -270,6 +279,7 @@ mod tests {
         assert_eq!(CleanCategory::Go.to_string(), "Go");
         assert_eq!(CleanCategory::Rust.to_string(), "Rust");
         assert_eq!(CleanCategory::Node.to_string(), "Node");
+        assert_eq!(CleanCategory::Python.to_string(), "Python");
         #[cfg(target_os = "macos")]
         assert_eq!(CleanCategory::System.to_string(), "macOS");
         #[cfg(target_os = "linux")]
@@ -308,6 +318,15 @@ mod tests {
             .iter()
             .all(|c| c.category() == CleanCategory::Node));
 
+        let only_python = build_cleaners(Caches {
+            python: true,
+            ..Caches::default()
+        });
+        assert_eq!(only_python.len(), 3);
+        assert!(only_python
+            .iter()
+            .all(|c| c.category() == CleanCategory::Python));
+
         #[cfg(target_os = "macos")]
         let expected_system_count = 3;
         #[cfg(target_os = "linux")]
@@ -327,13 +346,16 @@ mod tests {
             .all(|c| c.category() == CleanCategory::System));
 
         let all = build_cleaners(Caches::ALL);
-        assert_eq!(all.len(), 5 + expected_system_count);
+        assert_eq!(all.len(), 8 + expected_system_count);
         assert_eq!(all[0].category(), CleanCategory::Go);
         assert_eq!(all[1].category(), CleanCategory::Rust);
         assert_eq!(all[2].category(), CleanCategory::Node);
         assert_eq!(all[3].category(), CleanCategory::Node);
         assert_eq!(all[4].category(), CleanCategory::Node);
-        assert!(all[5..]
+        assert_eq!(all[5].category(), CleanCategory::Python);
+        assert_eq!(all[6].category(), CleanCategory::Python);
+        assert_eq!(all[7].category(), CleanCategory::Python);
+        assert!(all[8..]
             .iter()
             .all(|c| c.category() == CleanCategory::System));
     }
