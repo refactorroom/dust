@@ -1,107 +1,113 @@
+<img align="right" width="96" src="docs/images/mascot.gif" alt="The dust bunny sweeping up sparkles">
+
 # dust
 
-A macOS CLI & TUI cache cleaner for developer and system caches, written in Rust.
+See which developer caches take up the most space on your Mac. Clean one cache or move them all to Trash from a single window.
 
-## Supported Caches
+![The dust app scanning sample caches, showing a size breakdown and highlighting individual rows](docs/images/dust.gif)
 
-- **Go (`--go`)**: `GOCACHE` and `GOMODCACHE` (resolved via `go env`, with fallbacks to `~/Library/Caches/go-build` and `~/go/pkg/mod`).
-- **Rust (`--rust`)**: Cargo caches under `$CARGO_HOME` / `~/.cargo` (`registry/cache`, `registry/src`, `git/checkouts`, `git/db`), preserving `~/.cargo/bin`.
-- **Node.js (`--node`)**: `npm` cache, `pnpm` store, and `yarn` cache (via package manager clean commands or macOS Trash fallback).
-- **macOS Dev Tools (`--macos`)**:
-  - Xcode DerivedData (`~/Library/Developer/Xcode/DerivedData`, contents only)
-  - Homebrew cache (`brew cleanup --prune=all` or `~/Library/Caches/Homebrew`)
-  - CocoaPods cache (`~/Library/Caches/CocoaPods`, contents only)
-- **Local Project Artifacts (`--projects <PATH>`)**:
-  - Default: `node_modules` (paired with `package.json`) and `target` (paired with `Cargo.toml`)
-  - With `--aggressive`: also includes `.next`, `.nuxt`, `dist`, and `build` (paired with `package.json`)
+## Open the macOS app
 
-## Build & Install
+Build on macOS 14 or later with the Xcode Command Line Tools and a stable [Rust toolchain](https://rustup.rs/).
 
-```bash
-# Build release binary (target/release/dust)
+```sh
 make build
-
-# Build and install to ~/.cargo/bin/dust
-make install
+open ./build/Dust.app
 ```
 
-> **PATH Priority Note (`bootandy/dust`):** `make install` copies `dust` to `~/.cargo/bin/dust`. If you also have `bootandy/dust` installed (for example via Homebrew at `/opt/homebrew/bin/dust`), make sure `~/.cargo/bin` precedes `/opt/homebrew/bin` in your `PATH`:
->
-> ```bash
-> export PATH="$HOME/.cargo/bin:$PATH"
-> ```
+Dust scans global developer caches when it opens. Hover over a row to see its share of the total. Click **Clean** for one cache or **Clean All** for every cache listed. Review the names and estimated size before choosing **Move to Trash**. Disk space becomes available when you empty Trash.
 
-### Universal macOS Binary (Apple Silicon + Intel)
+Use **Rescan** (`⌘R`) to refresh the list. The bunny hops when the scan finishes. Turn on Reduce Motion in macOS Accessibility settings to skip the animations.
 
-Ensure both Rust targets are installed, then combine them with `lipo`:
+The desktop app uses Trash for every cleanup. For local project folders, dry runs, and scripts, use the terminal tools below. The previews use sample data.
 
-```bash
+## Terminal quick start
+
+Run the interactive checklist in preview mode. If you only need the terminal binary, build it with `make cli`.
+
+```sh
+./build/dust --dry-run
+```
+
+![dust checklist showing eight selected caches and project directories totaling 5.84 GiB in Dry Run mode](docs/images/checklist.png)
+
+Press `Space` to toggle a row. The total updates as you go. Press `Enter` to review your selection, check that the mode says **Dry Run**, then press `Enter` again to see the summary. Press `q` to exit.
+
+To install the binary in `~/.cargo/bin`, run `make install`. The examples below assume that directory is on your `PATH`. If you also use the disk usage tool `bootandy/dust`, check `which dust` or call `~/.cargo/bin/dust` directly.
+
+## Interactive checklist
+
+Running `dust` with no arguments opens the checklist. To include projects alongside all detected global caches, add `--tui` and a project root.
+
+```sh
+dust --tui --projects ~/Workspaces --aggressive --dry-run
+```
+
+> **Every detected item starts selected.** The default mode is permanent deletion. Check the mode and selected total before confirming, especially after toggling dry run off.
+
+| Key | Action |
+| --- | --- |
+| `↑` / `↓` or `k` / `j` | Move through targets or scroll the summary |
+| `Space` | Toggle the highlighted item |
+| `a` | Select all or clear the selection |
+| `t` | Switch between Trash and permanent deletion |
+| `d` | Toggle dry run |
+| `Enter` | Open the confirmation dialog |
+| `Enter` / `y` or `Esc` / `n` | Confirm or return to the checklist |
+| `q` / `Esc` | Exit from the checklist or summary |
+
+## Command line
+
+A category flag or `--projects` runs a report without opening the checklist. Use `--dry-run` (`-n`) to preview the results. It takes precedence over `--trash`.
+
+```sh
+dust --all -n
+dust --go --rust -n
+dust --node --macos -n
+dust --projects ~/Workspaces --aggressive -n
+```
+
+![Project-only CLI dry run listing six directories by size, totaling 4.10 GiB](docs/images/cli.png)
+
+To clean up inactive projects, preview the matches first. The second command asks for confirmation before moving the matched directories to macOS Trash.
+
+```sh
+dust --projects ~/Workspaces --older-than 30 -n
+dust --projects ~/Workspaces --older-than 30 --trash
+```
+
+The age filter uses the latest modification time in each project, skipping `.git` and build or dependency directories. It applies only to project artifacts. Use `--yes` (`-y`) to skip the CLI confirmation in scripts.
+
+## What dust scans
+
+`--all` includes the four global categories. Project scans always require `--projects PATH`.
+
+| Flag | Targets |
+| --- | --- |
+| `--go` | Go build and module caches from `go env`, with fallbacks to `~/Library/Caches/go-build` and `~/go/pkg/mod` |
+| `--rust` | `registry/cache`, `registry/src`, `git/checkouts` and `git/db` under `$CARGO_HOME` or `~/.cargo`. Installed binaries are preserved. |
+| `--node` | npm cache, pnpm store and Yarn cache |
+| `--macos` | Homebrew cache and the contents of Xcode DerivedData and the CocoaPods cache |
+| `--projects PATH` | `target` beside `Cargo.toml` and `node_modules` beside `package.json` |
+| `--projects PATH --aggressive` | Also includes `.next`, `.nuxt`, `dist` and `build` beside `package.json` |
+
+Review aggressive matches carefully. A directory name and a nearby manifest cannot tell you whether the contents can be rebuilt.
+
+Project scans skip symlinks. For direct filesystem cleanup, dust checks that paths are inside your home directory and refuses the home directory itself. Permanent cleanup can also invoke external tools such as npm or Homebrew, which use their own settings.
+
+## Development
+
+Run `cargo test` to check the cleaners, scanner, interactive controls and CLI.
+
+To build a universal binary for Apple Silicon and Intel, install both Rust targets and run the Makefile's universal build.
+
+```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 make universal
-# Output: target/universal-apple-darwin/release/dust
 ```
 
-## Usage
+The resulting binary is at `target/universal-apple-darwin/release/dust`.
 
-### Interactive TUI Mode
+## License
 
-Running `dust` with no cleaner/project flags launches the interactive TUI:
-
-```bash
-# Scan global developer/macOS caches and launch the TUI
-dust
-
-# Explicitly launch the TUI
-dust --tui
-
-# Include local project artifacts under ~/Workspaces in the TUI
-dust --tui --projects ~/Workspaces
-```
-
-TUI shortcuts: `↑`/`↓` or `j`/`k` move, `Space` toggle item, `a` select/deselect all, `t` toggle macOS Trash mode, `d` toggle Dry-Run mode, `Enter` confirm, `q`/`Esc` quit.
-
-### CLI Mode
-
-```bash
-# Clean all supported global developer and macOS caches
-dust --all
-
-# Clean specific ecosystems
-dust --go --rust
-dust --node --macos
-```
-
-### Dry-Run Simulation
-
-Preview exact reclaimable bytes without deleting anything (`--dry-run` / `-n` overrides `--trash`):
-
-```bash
-dust --all --dry-run
-dust --all -n
-```
-
-### Project Artifact Scanning (`--older-than` & `--aggressive`)
-
-Filter out active projects by minimum age in days (measured from the latest source/project file modification time) and include build output directories:
-
-```bash
-dust --projects ~/Workspaces --older-than 30 --aggressive
-```
-
-### macOS Trash & Non-Interactive Scripting
-
-```bash
-# Move matched project artifacts to macOS Trash instead of permanent deletion
-dust --projects ~/Workspaces --trash
-
-# Skip confirmation prompt in scripts or CI
-dust --all --yes
-```
-
-## Safety Guardrails
-
-- **Home confinement & canonicalization:** All paths are canonicalized before deletion and verified to live strictly inside `$HOME` (never `$HOME` itself or paths outside it).
-- **System path blocklist:** Explicitly refuses `/`, `/System`, `/Applications`, and `/usr`.
-- **Symlink protection:** Size calculation, age checks, and project scans never follow symlinks; deleting a symlink unlinks only the symlink itself.
-- **Preserved directories:** Never deletes `~/.cargo/bin`, and cleans contents inside `Xcode/DerivedData` and `Caches/CocoaPods` without removing the parent folders.
-- **Safe defaults & modes:** Interactive confirmation is required in CLI mode unless `--yes` (`-y`) is passed; `--dry-run` (`-n`) performs zero disk writes; `--trash` moves items to macOS Trash.
+[MIT](LICENSE)
