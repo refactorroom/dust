@@ -1,0 +1,211 @@
+use std::path::{Path, PathBuf};
+
+use crate::cleaners::{
+    clean_dirs_within, sum_existing_dir_sizes, CleanCategory, CleanResult, CleanStatus, Cleaner,
+};
+use crate::cli::DeleteMode;
+use crate::utils::{command_exists, run_command_capture};
+
+/// Cleans Go build cache (`GOCACHE`) and module cache (`GOMODCACHE`).
+pub struct GoCleaner {
+    go_available: bool,
+    cache_dirs: Vec<PathBuf>,
+    allowed_root: PathBuf,
+}
+
+impl GoCleaner {
+    /// Creates a cleaner by detecting `go` on `PATH` and querying `go env GOCACHE GOMODCACHE`.
+    pub fn new() -> Self {
+        let go_available = command_exists("go");
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let cache_dirs = if go_available {
+            resolve_go_cache_dirs(&home)
+        } else {
+            Vec::new()
+        };
+        Self {
+            go_available,
+            cache_dirs,
+            allowed_root: home,
+        }
+    }
+
+    /// Creates a cleaner with explicit availability, cache directories, and safety root (used in tests).
+    pub fn with_paths(go_available: bool, cache_dirs: Vec<PathBuf>, allowed_root: PathBuf) -> Self {
+        Self {
+            go_available,
+            cache_dirs,
+            allowed_root,
+        }
+    }
+}
+
+impl Default for GoCleaner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn resolve_go_cache_dirs(home: &Path) -> Vec<PathBuf> {
+    let output = run_command_capture("go", &["env", "GOCACHE", "GOMODCACHE"]).unwrap_or_default();
+    parse_go_env_paths(&output, home)
+}
+
+fn parse_go_env_paths(output: &str, home: &Path) -> Vec<PathBuf> {
+    let mut lines = output.lines().map(str::trim);
+    let gocache = lines
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("Library/Caches/go-build"));
+    let gomodcache = lines
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("go/pkg/mod"));
+
+    let mut dirs = Vec::with_capacity(2);
+    dirs.push(gocache);
+    if !dirs.contains(&gomodcache) {
+        dirs.push(gomodcache);
+    }
+    dirs
+}
+
+impl Cleaner for GoCleaner {
+    fn name(&self) -> &str {
+        "Go Cache"
+    }
+
+    fn category(&self) -> CleanCategory {
+        CleanCategory::Go
+    }
+
+    fn detect(&self) -> bool {
+        self.go_available
+    }
+
+    fn estimate_size(&self) -> u64 {
+        sum_existing_dir_sizes(&self.cache_dirs)
+    }
+
+    fn clean(&self, mode: DeleteMode) -> CleanResult {
+        if !self.detect() {
+            return CleanResult {
+                target: self.name().to_string(),
+                category: self.category(),
+                bytes: 0,
+                status: CleanStatus::Skipped("go not installed".to_string()),
+            };
+        }
+
+        let before = self.estimate_size();
+        match mode {
+            DeleteMode::DryRun => CleanResult {
+                target: self.name().to_string(),
+                category: self.category(),
+                bytes: before,
+                status: CleanStatus::DryRun,
+            },
+            DeleteMode::Trash => clean_dirs_within(
+                self.name(),
+                self.category(),
+                &self.cache_dirs,
+                DeleteMode::Trash,
+                &self.allowed_root,
+            ),
+            DeleteMode::Permanent => {
+                match run_command_capture("go", &["clean", "-cache", "-testcache", "-modcache"]) {
+                    Ok(_) => {
+                        let after = self.estimate_size();
+                        CleanResult {
+                            target: self.name().to_string(),
+                            category: self.category(),
+                            bytes: before.saturating_sub(after),
+                            status: CleanStatus::Freed,
+                        }
+                    }
+                    Err(err) => CleanResult {
+                        target: self.name().to_string(),
+                        category: self.category(),
+                        bytes: 0,
+                        status: CleanStatus::Error(err.to_string()),
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn go_cleaner_skips_when_not_installed_and_dry_run_never_deletes() {
+        let home = tempfile::tempdir().unwrap();
+        let absent = GoCleaner::with_paths(false, vec![], home.path().to_path_buf());
+        assert!(!absent.detect());
+        assert!(matches!(
+            absent.clean(DeleteMode::DryRun).status,
+            CleanStatus::Skipped(_)
+        ));
+
+        let gocache = home.path().join("go-build");
+        std::fs::create_dir_all(&gocache).unwrap();
+        std::fs::write(gocache.join("obj"), vec![0u8; 512]).unwrap();
+        let present = GoCleaner::with_paths(true, vec![gocache.clone()], home.path().to_path_buf());
+        assert!(present.detect());
+        assert_eq!(present.estimate_size(), 512);
+        let dry = present.clean(DeleteMode::DryRun);
+        assert_eq!(dry.status, CleanStatus::DryRun);
+        assert_eq!(dry.bytes, 512);
+        assert!(gocache.join("obj").exists());
+    }
+
+    #[test]
+    fn parse_go_env_paths_uses_env_values_and_falls_back_when_empty() {
+        let home = Path::new("/Users/tester");
+        let parsed = parse_go_env_paths("/custom/gocache\n/custom/modcache\n", home);
+        assert_eq!(
+            parsed,
+            vec![
+                PathBuf::from("/custom/gocache"),
+                PathBuf::from("/custom/modcache")
+            ]
+        );
+
+        let fallback = parse_go_env_paths("", home);
+        assert_eq!(
+            fallback,
+            vec![
+                home.join("Library/Caches/go-build"),
+                home.join("go/pkg/mod")
+            ]
+        );
+
+        let partial = parse_go_env_paths("/custom/gocache\n\n", home);
+        assert_eq!(
+            partial,
+            vec![PathBuf::from("/custom/gocache"), home.join("go/pkg/mod")]
+        );
+    }
+
+    #[test]
+    fn go_cleaner_trash_reports_error_when_cache_outside_allowed_root() {
+        let outside = tempfile::tempdir().unwrap();
+        let allowed_root = tempfile::tempdir().unwrap();
+        let gocache = outside.path().join("go-build");
+        std::fs::create_dir_all(&gocache).unwrap();
+        std::fs::write(gocache.join("obj"), vec![0u8; 256]).unwrap();
+
+        let cleaner = GoCleaner::with_paths(
+            true,
+            vec![gocache.clone()],
+            allowed_root.path().to_path_buf(),
+        );
+        let res = cleaner.clean(DeleteMode::Trash);
+        assert!(matches!(res.status, CleanStatus::Error(_)));
+        assert!(gocache.join("obj").exists());
+    }
+}
