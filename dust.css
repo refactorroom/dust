@@ -1,0 +1,63 @@
+.hero--collage .hero__text { align-self:start }
+.silk { position:absolute; inset:0; background:#afc5ed; --fx-bg:#b6cced; --fx-accent:#2456d6; --fx-ink:#102f69; --fx-surface:#f0f6ff }
+.hero__art > .ly-piece--main { width:88%; left:6%; top:6%; height:auto; max-width:none; border-radius:14px; box-shadow:0 18px 55px #142c5940 }
+.hero__art > .ly-piece--note { left:5%; bottom:5%; display:flex; align-items:center; gap:16px; background:white; color:#152747; padding:16px 24px 16px 16px; box-shadow:0 8px 32px #11254829; border-radius:16px; font-size:16px }
+.ly-piece--note b { font-size:20px }
+.statement .wrap { gap:40px; justify-content:space-between }
+.statement .mo-wh__text { max-width:100% }
+.app-frame { background:#121922; color:#e0e9f6; border-radius:14px; overflow:hidden; font:clamp(13px,1.28vw,20px)/1.6 var(--font-mono) }
+.bar { padding:14px 22px; text-align:center; background:#222d3b; font-size:14px }
+.bar span { color:#91a4be; font-size:15px; position:absolute; left:20px }
+.session { padding:clamp(18px,3vw,48px); overflow-wrap:anywhere }
+.session code { color:#a5d7ff }
+.session code::before { content:'$ '; color:#72d8a4 }
+.session table { width:100%; margin:24px 0; text-align:left; border-collapse:collapse }
+.session :is(th,td) { padding:6px 0; border-bottom:1px solid #344054 }
+.session :is(th,td):nth-child(n+2) { text-align:right; white-space:nowrap; padding-left:12px }
+@media(max-width:1023px){
+ .hero--collage .hero__text { align-self:stretch }
+ .hero__art > .ly-piece--main { max-width:620px }
+ .hero__art > .ly-piece--note { display:none }
+}
+@media(max-width:639px){
+ .session :is(th,td):last-child { display:none }
+ .hero__art > .ly-piece--main { left:12px; top:16px; width:calc(100% - 24px) }
+}
+.close__word { line-height:1; overflow:visible }
+.statement { background:var(--surface) }
+.statement .mo-wh__text { font-size:clamp(32px, min(5vw,7.2vh),72px) }
+html[data-buttons="pill"] .btn--secondary { border-color:#77766e }
+#terminal { --g-edge:48px }
+.app-frame.frame { height:auto; aspect-ratio:auto; background:#121922 }
+@media(min-width:640px) and (max-width:1023px) {
+ .hero__art > .ly-piece--main { left:50%; transform:translateX(-50%); top:22px }
+}
+@media(min-width:1024px) and (max-height:790px){
+ .session { padding:18px 30px }
+ .session table { margin:12px 0 }
+ .session :is(th,td) { padding:3px 0 }
+}
+.app-frame.frame { display:block; padding:0; border-radius:14px }
+#terminal .section-head { max-width:none }
+#terminal .section-head p { max-width:85ch }
+#terminal .app-frame { margin-block:auto }
+@media(min-width:1024px) and (max-width:1250px) {
+ .hero--collage h1 { font-size:4.45vw }
+}
+.bar { position:relative }
+#terminal { display:flex; flex-direction:column; min-height:100svh }
+.close__word { display:flex; align-items:center; justify-content:space-between }
+.close__word img { height:auto; width:min(22vw,22vh,200px) }
+@media(min-width:640px) and (max-width:1023px){
+ .close__word { font-size:24vw }
+ .close__word img { width:30vw }
+ .session { font-size:17px }
+ .session :is(th,td) { padding-block:14px }
+}
+@media(max-width:359px){ .nav__actions .btn { padding-inline:9px; font-size:13px } }
+@media(max-width:639px){
+ .closing__links .span-4 { display:none }
+ .closing__links .footer__col:nth-child(2), .closing__links .footer__col:nth-child(4) { display:none }
+ #install .wrap { row-gap:16px }
+ .closing__links { gap:12px }
+}
