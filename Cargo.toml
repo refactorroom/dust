@@ -2,7 +2,7 @@
 name = "dust"
 version = "0.1.0"
 edition = "2021"
-description = "A macOS CLI & TUI cache cleaner for developer and system caches"
+description = "A cross-platform CLI & TUI cache cleaner for developer and system caches"
 
 [dependencies]
 anyhow = "1.0"
