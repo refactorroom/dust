@@ -54,15 +54,18 @@ pub fn is_safe_to_delete(path: &Path) -> Result<PathBuf, DustError> {
     is_safe_to_delete_within(path, &home)
 }
 
+fn is_blocked_path(path: &Path) -> bool {
+    path == Path::new("/")
+        || BLOCKED_PREFIXES
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+}
+
 /// Validates that `path` canonicalizes inside `allowed_root` and is not on the safety blocklist.
 pub fn is_safe_to_delete_within(path: &Path, allowed_root: &Path) -> Result<PathBuf, DustError> {
     let canonical_path = canonicalize_checked(path)?;
 
-    if canonical_path == Path::new("/")
-        || BLOCKED_PREFIXES
-            .iter()
-            .any(|prefix| canonical_path.starts_with(prefix))
-    {
+    if is_blocked_path(&canonical_path) {
         return Err(DustError::BlockedPath(canonical_path));
     }
 
@@ -76,6 +79,27 @@ pub fn is_safe_to_delete_within(path: &Path, allowed_root: &Path) -> Result<Path
     }
 
     Ok(canonical_path)
+}
+
+fn validate_symlink_within(path: &Path, allowed_root: &Path) -> Result<PathBuf, DustError> {
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| DustError::BlockedPath(path.to_path_buf()))?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let canonical_parent = canonicalize_checked(parent)?;
+    if is_blocked_path(&canonical_parent) {
+        return Err(DustError::BlockedPath(canonical_parent));
+    }
+
+    let canonical_root = canonicalize_checked(allowed_root)?;
+    if !canonical_parent.starts_with(&canonical_root) {
+        return Err(DustError::OutsideHome(canonical_parent.join(file_name)));
+    }
+
+    Ok(canonical_parent.join(file_name))
 }
 
 /// Computes the total size in bytes of regular files under `path` without following symlinks.
@@ -169,12 +193,35 @@ pub fn safe_delete_path_within(
     mode: DeleteMode,
     allowed_root: &Path,
 ) -> Result<u64, DustError> {
+    let meta = std::fs::symlink_metadata(path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            DustError::NotFound(path.to_path_buf())
+        } else {
+            DustError::Io(err)
+        }
+    })?;
+
+    if meta.file_type().is_symlink() {
+        let link_path = validate_symlink_within(path, allowed_root)?;
+        match mode {
+            DeleteMode::DryRun => return Ok(0),
+            DeleteMode::Trash => {
+                trash::delete(&link_path).map_err(|err| DustError::Trash(err.to_string()))?;
+                return Ok(0);
+            }
+            DeleteMode::Permanent => {
+                std::fs::remove_file(&link_path)?;
+                return Ok(0);
+            }
+        }
+    }
+
     let canon = is_safe_to_delete_within(path, allowed_root)?;
-    let meta = std::fs::symlink_metadata(&canon)?;
-    let size = if meta.is_dir() {
+    let canon_meta = std::fs::symlink_metadata(&canon)?;
+    let size = if canon_meta.is_dir() {
         dir_size(&canon)
     } else {
-        meta.len()
+        canon_meta.len()
     };
 
     match mode {
@@ -184,7 +231,7 @@ pub fn safe_delete_path_within(
             Ok(size)
         }
         DeleteMode::Permanent => {
-            if meta.is_dir() {
+            if canon_meta.is_dir() {
                 std::fs::remove_dir_all(&canon)?;
             } else {
                 std::fs::remove_file(&canon)?;
@@ -338,5 +385,42 @@ mod tests {
 
         assert!(latest_mtime(tmp.path(), &["node_modules"]).is_some());
         assert!(!is_older_than_days(tmp.path(), 1, &["node_modules"]));
+    }
+
+    #[test]
+    fn safe_delete_unlinks_symlink_without_deleting_target_inside_home() {
+        let home = tempfile::tempdir().unwrap();
+        let target_dir = home.path().join("project");
+        std::fs::create_dir(&target_dir).unwrap();
+        let target_file = target_dir.join("important.txt");
+        std::fs::write(&target_file, b"keep me").unwrap();
+
+        let cache_dir = home.path().join("cache");
+        std::fs::create_dir(&cache_dir).unwrap();
+        let link = cache_dir.join("project_link");
+        std::os::unix::fs::symlink(&target_dir, &link).unwrap();
+
+        let freed =
+            safe_clean_dir_contents_within(&cache_dir, DeleteMode::Permanent, home.path()).unwrap();
+        assert_eq!(freed, 0);
+        assert!(link.symlink_metadata().is_err());
+        assert!(target_dir.exists());
+        assert!(target_file.exists());
+    }
+
+    #[test]
+    fn safe_delete_unlinks_dangling_symlink_without_not_found() {
+        let home = tempfile::tempdir().unwrap();
+        let missing_target = home.path().join("does_not_exist");
+        let link = home.path().join("dangling_link");
+        std::os::unix::fs::symlink(&missing_target, &link).unwrap();
+
+        let dry = safe_delete_path_within(&link, DeleteMode::DryRun, home.path()).unwrap();
+        assert_eq!(dry, 0);
+        assert!(link.symlink_metadata().is_ok());
+
+        let freed = safe_delete_path_within(&link, DeleteMode::Permanent, home.path()).unwrap();
+        assert_eq!(freed, 0);
+        assert!(link.symlink_metadata().is_err());
     }
 }
