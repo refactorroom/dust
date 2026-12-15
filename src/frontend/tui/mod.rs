@@ -418,6 +418,7 @@ mod tests {
             root: root.path().to_owned(),
             aggressive: false,
             older_than_days: None,
+            excludes: Vec::new(),
         };
         let items = Plan::scan(Caches::default(), Some(&config))
             .targets

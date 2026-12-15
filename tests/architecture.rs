@@ -21,6 +21,7 @@ fn discovered_targets_keep_their_identity_across_worker_handoff() -> std::io::Re
         root: root.path().to_owned(),
         aggressive: false,
         older_than_days: None,
+        excludes: Vec::new(),
     };
 
     let plan = Plan::scan(Caches::default(), Some(&config));

@@ -110,6 +110,7 @@ impl Cli {
             root: root.clone(),
             aggressive: self.aggressive,
             older_than_days: self.older_than,
+            excludes: Vec::new(),
         })
     }
 

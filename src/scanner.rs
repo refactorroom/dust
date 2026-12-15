@@ -64,6 +64,8 @@ pub struct ScanConfig {
     pub aggressive: bool,
     /// Optional minimum project inactivity in days.
     pub older_than_days: Option<u64>,
+    /// Paths pinned from scanning or matching.
+    pub excludes: Vec<PathBuf>,
 }
 
 /// A discovered project artifact directory with its measured size.
@@ -158,6 +160,27 @@ fn candidate_kind(name: &str, aggressive: bool) -> Option<(ArtifactKind, Sibling
     }
 }
 
+fn normalize_excludes(excludes: &[PathBuf]) -> Vec<PathBuf> {
+    let mut normalized = Vec::with_capacity(excludes.len());
+    for excl in excludes {
+        if excl.as_os_str().is_empty() {
+            continue;
+        }
+        if let Ok(canon) = std::fs::canonicalize(excl) {
+            let canon_norm = platform::normalize_for_comparison(&canon);
+            if !normalized.contains(&canon_norm) {
+                normalized.push(canon_norm);
+            }
+        }
+        let raw_abs = std::path::absolute(excl).unwrap_or_else(|_| excl.clone());
+        let raw_norm = platform::normalize_for_comparison(&raw_abs);
+        if !normalized.contains(&raw_norm) {
+            normalized.push(raw_norm);
+        }
+    }
+    normalized
+}
+
 pub(crate) fn discover(
     config: &ScanConfig,
     cancel: &AtomicBool,
@@ -175,7 +198,46 @@ pub(crate) fn discover(
         warnings.push(e);
         return found;
     }
+    let normalized_excludes = normalize_excludes(&config.excludes);
+    let norm_root = platform::normalize_for_comparison(&root);
+    let canon_root = std::fs::canonicalize(&root)
+        .ok()
+        .map(|p| platform::normalize_for_comparison(&p))
+        .filter(|p| p != &norm_root);
+
+    let is_excluded = |path: &Path| -> bool {
+        if normalized_excludes.is_empty() {
+            return false;
+        }
+        let norm_path = platform::normalize_for_comparison(path);
+        if normalized_excludes
+            .iter()
+            .any(|excl| norm_path.starts_with(excl))
+        {
+            return true;
+        }
+        if let Some(cr) = &canon_root {
+            if let Ok(rel) = path.strip_prefix(&root) {
+                let canon_path = if rel.as_os_str().is_empty() {
+                    cr.clone()
+                } else {
+                    cr.join(rel)
+                };
+                if normalized_excludes
+                    .iter()
+                    .any(|excl| canon_path.starts_with(excl))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+
     let errors = crate::walk::visit(&root, cancel, |path, meta| {
+        if is_excluded(path) {
+            return false;
+        }
         if path == root {
             return true;
         }
@@ -256,6 +318,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: false,
             older_than_days: None,
+            excludes: Vec::new(),
         });
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].kind, ArtifactKind::CargoTarget);
@@ -270,6 +333,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: true,
             older_than_days: None,
+            excludes: Vec::new(),
         });
         assert_eq!(agg.len(), 3);
         assert_eq!(agg[2].kind, ArtifactKind::Next);
@@ -288,6 +352,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: false,
             older_than_days: Some(30),
+            excludes: Vec::new(),
         });
         assert!(results.is_empty());
     }
@@ -315,6 +380,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: true,
             older_than_days: None,
+            excludes: Vec::new(),
         });
         assert_eq!(results.len(), 3);
         assert_eq!(results[0].kind, ArtifactKind::Nuxt);
@@ -345,6 +411,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: false,
             older_than_days: None,
+            excludes: Vec::new(),
         });
         assert!(results.is_empty());
     }
@@ -367,6 +434,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: false,
             older_than_days: None,
+            excludes: Vec::new(),
         });
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].path, proj_a.join("target"));
@@ -417,6 +485,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: false,
             older_than_days: None,
+            excludes: Vec::new(),
         });
         assert_eq!(results.len(), 2);
         assert_eq!(results[0].kind, ArtifactKind::PyCache);
@@ -477,6 +546,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: false,
             older_than_days: None,
+            excludes: Vec::new(),
         });
         assert!(
             default_results
@@ -494,6 +564,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: true,
             older_than_days: None,
+            excludes: Vec::new(),
         });
         assert_eq!(agg_results.len(), 4);
         assert_eq!(agg_results[0].kind, ArtifactKind::PythonVenv);
@@ -532,6 +603,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: false,
             older_than_days: None,
+            excludes: Vec::new(),
         });
         assert!(default_results.is_empty());
 
@@ -539,6 +611,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: true,
             older_than_days: None,
+            excludes: Vec::new(),
         });
         assert_eq!(agg_results.len(), 2);
         assert_eq!(agg_results[0].kind, ArtifactKind::Turbo);
@@ -581,6 +654,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: true,
             older_than_days: Some(0),
+            excludes: Vec::new(),
         });
         assert_eq!(matched.len(), 5);
 
@@ -588,6 +662,7 @@ mod tests {
             root: root.path().to_path_buf(),
             aggressive: true,
             older_than_days: Some(1),
+            excludes: Vec::new(),
         });
         assert!(filtered.is_empty());
     }
@@ -600,6 +675,7 @@ mod tests {
             root: missing,
             aggressive: true,
             older_than_days: None,
+            excludes: Vec::new(),
         })
         .is_empty());
 
@@ -609,7 +685,125 @@ mod tests {
             root: file_path,
             aggressive: true,
             older_than_days: None,
+            excludes: Vec::new(),
         })
         .is_empty());
+    }
+
+    #[test]
+    fn excluded_project_paths_are_never_scanned_or_matched() {
+        let root = tempfile::tempdir().unwrap();
+        let keep = root.path().join("critical-app");
+        let clean = root.path().join("old-app");
+        for p in [&keep, &clean] {
+            std::fs::create_dir_all(p.join("target")).unwrap();
+            std::fs::write(p.join("Cargo.toml"), "[package]").unwrap();
+            std::fs::write(p.join("target/bin"), vec![0u8; 500]).unwrap();
+        }
+        let results = scan_projects(&ScanConfig {
+            root: root.path().to_path_buf(),
+            aggressive: false,
+            older_than_days: None,
+            excludes: vec![keep.clone()],
+        });
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].project_root, clean);
+    }
+
+    #[test]
+    fn excluded_nested_canonical_and_prefix_boundary_paths_behave_accurately() {
+        let root = tempfile::tempdir().unwrap();
+        let monorepo = root.path().join("monorepo");
+        let pinned_pkg = monorepo.join("packages/pinned-pkg");
+        let pinned_sibling_prefix = monorepo.join("packages/pinned-pkg-extra");
+        let nested_under_pinned = pinned_pkg.join("sub/nested-app");
+
+        for proj in [&pinned_pkg, &pinned_sibling_prefix, &nested_under_pinned] {
+            std::fs::create_dir_all(proj.join("target")).unwrap();
+            std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
+            std::fs::write(proj.join("target/bin"), vec![0u8; 256]).unwrap();
+        }
+
+        // Canonicalizing `pinned_pkg` resolves `/var` -> `/private/var` on macOS while
+        // `root.path()` retains the non-canonical path.
+        let canonical_pinned = std::fs::canonicalize(&pinned_pkg).unwrap();
+        let nonexistent_exclude = root.path().join("does-not-exist");
+
+        let results = scan_projects(&ScanConfig {
+            root: root.path().to_path_buf(),
+            aggressive: false,
+            older_than_days: None,
+            excludes: vec![canonical_pinned, nonexistent_exclude],
+        });
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].project_root, pinned_sibling_prefix);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn excluded_symlinked_ancestor_matches_canonical_and_raw_excludes() {
+        let root = tempfile::tempdir().unwrap();
+        let real_parent = root.path().join("real-parent");
+        let workspace = real_parent.join("workspace");
+        let keep = workspace.join("critical-app");
+        let clean = workspace.join("clean-app");
+
+        for proj in [&keep, &clean] {
+            std::fs::create_dir_all(proj.join("target")).unwrap();
+            std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
+            std::fs::write(proj.join("target/bin"), vec![0u8; 300]).unwrap();
+        }
+
+        let link_parent = root.path().join("link-parent");
+        create_dir_symlink(&real_parent, &link_parent).unwrap();
+
+        // Symlinked ancestor in root, real path in excludes.
+        let via_symlink_root = scan_projects(&ScanConfig {
+            root: link_parent.join("workspace"),
+            aggressive: false,
+            older_than_days: None,
+            excludes: vec![keep.clone()],
+        });
+        assert_eq!(via_symlink_root.len(), 1);
+        assert_eq!(
+            via_symlink_root[0].project_root,
+            link_parent.join("workspace/clean-app")
+        );
+
+        // Real path in root, symlinked path in excludes.
+        let via_symlink_exclude = scan_projects(&ScanConfig {
+            root: workspace.clone(),
+            aggressive: false,
+            older_than_days: None,
+            excludes: vec![link_parent.join("workspace/critical-app")],
+        });
+        assert_eq!(via_symlink_exclude.len(), 1);
+        assert_eq!(via_symlink_exclude[0].project_root, clean);
+    }
+
+    #[test]
+    fn excluded_scan_root_or_ancestor_returns_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let proj = workspace.join("app");
+        std::fs::create_dir_all(proj.join("target")).unwrap();
+        std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
+        std::fs::write(proj.join("target/bin"), vec![0u8; 128]).unwrap();
+
+        let excluded_self = scan_projects(&ScanConfig {
+            root: workspace.clone(),
+            aggressive: false,
+            older_than_days: None,
+            excludes: vec![workspace.clone()],
+        });
+        assert!(excluded_self.is_empty());
+
+        let excluded_ancestor = scan_projects(&ScanConfig {
+            root: workspace,
+            aggressive: false,
+            older_than_days: None,
+            excludes: vec![root.path().to_path_buf()],
+        });
+        assert!(excluded_ancestor.is_empty());
     }
 }
