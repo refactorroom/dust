@@ -44,8 +44,8 @@ fn discovered_targets_keep_their_identity_across_worker_handoff() -> std::io::Re
     });
     assert!(matches!(result.status, CleanStatus::Error(_)));
     assert_eq!(
-        result.target,
-        root.path().join("small/target").display().to_string()
+        std::path::Path::new(&result.target),
+        root.path().join("small/target")
     );
     assert_eq!(fs::read(root.path().join("large/target/blob"))?, b"abcdef");
     Ok(())
