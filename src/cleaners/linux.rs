@@ -1,18 +1,12 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::cleaners::{
     clean_dirs_with_mode, clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes,
     CleanCategory, CleanResult, Cleaner,
 };
 use crate::cli::DeleteMode;
+use crate::platform::{xdg_cache_home, xdg_data_home};
 use crate::utils::command_exists;
-
-fn xdg_cache_home(home: &Path) -> PathBuf {
-    std::env::var_os("XDG_CACHE_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".cache"))
-}
 
 /// Cleans Linuxbrew download caches via `brew cleanup --prune=all` or direct cache directory cleanup.
 pub struct LinuxbrewCleaner {
@@ -95,15 +89,16 @@ impl Cleaner for LinuxbrewCleaner {
     }
 }
 
-/// Cleans unused Flatpak runtimes via `flatpak uninstall --unused -y` on permanent delete, or Flatpak cache dir.
+/// Cleans unused user Flatpak runtimes via `flatpak uninstall --user --unused --noninteractive -y` on permanent delete, or Flatpak cache dir.
 pub struct FlatpakCleaner {
     flatpak_available: bool,
     cache_dir: PathBuf,
+    data_dir: PathBuf,
     allowed_root: PathBuf,
 }
 
 impl FlatpakCleaner {
-    /// Creates a cleaner by checking `flatpak` on `PATH` and targeting `$XDG_CACHE_HOME/flatpak`.
+    /// Creates a cleaner by checking `flatpak` on `PATH` and tracking `$XDG_CACHE_HOME/flatpak` and `$XDG_DATA_HOME/flatpak`.
     pub fn new() -> Self {
         let flatpak_available = command_exists("flatpak");
         let home = dirs::home_dir();
@@ -111,26 +106,44 @@ impl FlatpakCleaner {
             .as_ref()
             .map(|h| xdg_cache_home(h).join("flatpak"))
             .unwrap_or_default();
+        let data_dir = home
+            .as_ref()
+            .map(|h| xdg_data_home(h).join("flatpak"))
+            .unwrap_or_default();
         let allowed_root = home.unwrap_or_default();
         Self {
             flatpak_available,
             cache_dir,
+            data_dir,
             allowed_root,
         }
     }
 
-    /// Creates a cleaner with explicit `flatpak` availability, cache path, and safety root (used in tests).
+    /// Creates a cleaner with explicit `flatpak` availability, cache/data paths, and safety root (used in tests).
     #[cfg(test)]
     pub fn with_config(
         flatpak_available: bool,
         cache_dir: PathBuf,
+        data_dir: PathBuf,
         allowed_root: PathBuf,
     ) -> Self {
         Self {
             flatpak_available,
             cache_dir,
+            data_dir,
             allowed_root,
         }
+    }
+
+    fn measured_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = Vec::with_capacity(2);
+        if !self.cache_dir.as_os_str().is_empty() {
+            dirs.push(self.cache_dir.clone());
+        }
+        if !self.data_dir.as_os_str().is_empty() && self.data_dir != self.cache_dir {
+            dirs.push(self.data_dir.clone());
+        }
+        dirs
     }
 }
 
@@ -154,7 +167,11 @@ impl Cleaner for FlatpakCleaner {
     }
 
     fn estimate_size(&self) -> u64 {
-        sum_existing_dir_sizes(std::slice::from_ref(&self.cache_dir))
+        if self.flatpak_available {
+            sum_existing_dir_sizes(&self.measured_dirs())
+        } else {
+            sum_existing_dir_sizes(std::slice::from_ref(&self.cache_dir))
+        }
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {
@@ -162,17 +179,34 @@ impl Cleaner for FlatpakCleaner {
             return skipped_result(self.name(), self.category(), "Flatpak not found");
         }
 
-        let dirs = std::slice::from_ref(&self.cache_dir);
+        let cache_dirs = std::slice::from_ref(&self.cache_dir);
         match mode {
             DeleteMode::DryRun => {
-                clean_dirs_with_mode(self.name(), self.category(), dirs, mode, &self.allowed_root)
+                if self.flatpak_available {
+                    let measured = self.measured_dirs();
+                    clean_dirs_with_mode(
+                        self.name(),
+                        self.category(),
+                        &measured,
+                        mode,
+                        &self.allowed_root,
+                    )
+                } else {
+                    clean_dirs_with_mode(
+                        self.name(),
+                        self.category(),
+                        cache_dirs,
+                        mode,
+                        &self.allowed_root,
+                    )
+                }
             }
             DeleteMode::Trash => {
                 if self.cache_dir.exists() {
                     clean_dirs_with_mode(
                         self.name(),
                         self.category(),
-                        dirs,
+                        cache_dirs,
                         mode,
                         &self.allowed_root,
                     )
@@ -186,20 +220,21 @@ impl Cleaner for FlatpakCleaner {
             }
             DeleteMode::Permanent => {
                 if self.flatpak_available {
+                    let measured = self.measured_dirs();
                     clean_with_command_or_trash(
                         self.name(),
                         self.category(),
-                        dirs,
+                        &measured,
                         mode,
                         &self.allowed_root,
                         "flatpak",
-                        &["uninstall", "--unused", "-y"],
+                        &["uninstall", "--user", "--unused", "--noninteractive", "-y"],
                     )
                 } else {
                     clean_dirs_with_mode(
                         self.name(),
                         self.category(),
-                        dirs,
+                        cache_dirs,
                         mode,
                         &self.allowed_root,
                     )
@@ -316,38 +351,63 @@ mod tests {
     fn flatpak_cleaner_detects_dry_run_safe_and_cleans_cache_when_unavailable() {
         let home = tempfile::tempdir().unwrap();
         let flatpak_cache = home.path().join(".cache/flatpak");
+        let flatpak_data = home.path().join(".local/share/flatpak");
         std::fs::create_dir_all(&flatpak_cache).unwrap();
+        std::fs::create_dir_all(&flatpak_data).unwrap();
         std::fs::write(flatpak_cache.join("repo.tmp"), vec![0u8; 768]).unwrap();
+        std::fs::write(flatpak_data.join("runtime.ostree"), vec![0u8; 1024]).unwrap();
 
-        let flatpak_cli =
-            FlatpakCleaner::with_config(true, flatpak_cache.clone(), home.path().to_path_buf());
+        let flatpak_cli = FlatpakCleaner::with_config(
+            true,
+            flatpak_cache.clone(),
+            flatpak_data.clone(),
+            home.path().to_path_buf(),
+        );
         assert_eq!(flatpak_cli.category(), CleanCategory::System);
         assert!(flatpak_cli.detect());
-        assert_eq!(flatpak_cli.estimate_size(), 768);
+        assert_eq!(flatpak_cli.estimate_size(), 1792);
         let dry = flatpak_cli.clean(DeleteMode::DryRun);
         assert_eq!(dry.status, CleanStatus::DryRun);
-        assert_eq!(dry.bytes, 768);
+        assert_eq!(dry.bytes, 1792);
         assert!(flatpak_cache.join("repo.tmp").exists());
+        assert!(flatpak_data.join("runtime.ostree").exists());
 
-        let flatpak_dir =
-            FlatpakCleaner::with_config(false, flatpak_cache.clone(), home.path().to_path_buf());
+        let flatpak_dir = FlatpakCleaner::with_config(
+            false,
+            flatpak_cache.clone(),
+            flatpak_data.clone(),
+            home.path().to_path_buf(),
+        );
+        assert_eq!(flatpak_dir.estimate_size(), 768);
         let freed = flatpak_dir.clean(DeleteMode::Permanent);
         assert_eq!(freed.status, CleanStatus::Freed);
         assert_eq!(freed.bytes, 768);
         assert!(flatpak_cache.exists());
         assert!(!flatpak_cache.join("repo.tmp").exists());
+        assert!(flatpak_data.join("runtime.ostree").exists());
     }
 
     #[test]
     fn flatpak_cleaner_skips_trash_when_only_cli_available() {
         let home = tempfile::tempdir().unwrap();
         let missing_cache = home.path().join(".cache/flatpak");
-        let flatpak = FlatpakCleaner::with_config(true, missing_cache, home.path().to_path_buf());
+        let flatpak_data = home.path().join(".local/share/flatpak");
+        std::fs::create_dir_all(&flatpak_data).unwrap();
+        std::fs::write(flatpak_data.join("runtime.ostree"), vec![0u8; 512]).unwrap();
+
+        let flatpak = FlatpakCleaner::with_config(
+            true,
+            missing_cache,
+            flatpak_data.clone(),
+            home.path().to_path_buf(),
+        );
         assert!(flatpak.detect());
+        assert_eq!(flatpak.estimate_size(), 512);
         assert!(matches!(
             flatpak.clean(DeleteMode::Trash).status,
             CleanStatus::Skipped(_)
         ));
+        assert!(flatpak_data.join("runtime.ostree").exists());
     }
 
     #[test]
@@ -395,6 +455,7 @@ mod tests {
         let flatpak_missing = FlatpakCleaner::with_config(
             false,
             home.path().join("missing-flatpak"),
+            home.path().join("missing-flatpak-data"),
             home.path().to_path_buf(),
         );
         let xdg_missing = XdgDevCacheCleaner::with_dirs(
@@ -424,8 +485,12 @@ mod tests {
 
         let brew_out =
             LinuxbrewCleaner::with_config(false, outside_dir.clone(), home.path().to_path_buf());
-        let flatpak_out =
-            FlatpakCleaner::with_config(false, outside_dir.clone(), home.path().to_path_buf());
+        let flatpak_out = FlatpakCleaner::with_config(
+            false,
+            outside_dir.clone(),
+            home.path().join("missing-flatpak-data"),
+            home.path().to_path_buf(),
+        );
         let xdg_out =
             XdgDevCacheCleaner::with_dirs(vec![outside_dir.clone()], home.path().to_path_buf());
 

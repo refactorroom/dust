@@ -125,7 +125,7 @@ pub(crate) fn parse_cache_dir_output(
     home.map(fallback)
 }
 
-/// Cleans the npm download cache (`~/.npm` or `npm config get cache`).
+/// Cleans the npm download cache (queried via `npm config get cache`, with OS-native fallbacks).
 pub struct NpmCleaner(NodeCleanerInner);
 
 impl NpmCleaner {
@@ -174,7 +174,7 @@ impl Cleaner for NpmCleaner {
     }
 }
 
-/// Cleans the pnpm content-addressable store (`~/Library/pnpm/store` or `pnpm store path`).
+/// Cleans the pnpm content-addressable store (queried via `pnpm store path`, with OS-native fallbacks).
 pub struct PnpmCleaner(NodeCleanerInner);
 
 impl PnpmCleaner {
@@ -223,7 +223,7 @@ impl Cleaner for PnpmCleaner {
     }
 }
 
-/// Cleans the Yarn package cache (`~/Library/Caches/Yarn` or `yarn cache dir`).
+/// Cleans the Yarn package cache (queried via `yarn cache dir`, with OS-native fallbacks).
 pub struct YarnCleaner(NodeCleanerInner);
 
 impl YarnCleaner {

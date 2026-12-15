@@ -1,18 +1,12 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::cleaners::{
     clean_dirs_with_mode, clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes,
-    CleanCategory, CleanResult, Cleaner,
+    CleanCategory, CleanResult, CleanStatus, Cleaner,
 };
 use crate::cli::DeleteMode;
+use crate::platform::windows_local_app_data;
 use crate::utils::command_exists;
-
-fn local_app_data(home: &Path) -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("AppData").join("Local"))
-}
 
 /// Cleans NuGet package caches via `dotnet nuget locals all --clear` or `~/.nuget/packages`.
 pub struct NuGetCleaner {
@@ -159,6 +153,19 @@ impl Cleaner for ScoopCleaner {
             return skipped_result(self.name(), self.category(), "Scoop not found");
         }
 
+        if !self.cache_dir.exists() || self.estimate_size() == 0 {
+            return CleanResult {
+                target: self.name().to_string(),
+                category: self.category(),
+                bytes: 0,
+                status: if mode == DeleteMode::DryRun {
+                    CleanStatus::DryRun
+                } else {
+                    CleanStatus::Freed
+                },
+            };
+        }
+
         let dirs = std::slice::from_ref(&self.cache_dir);
         if self.scoop_available {
             clean_with_command_or_trash(
@@ -178,7 +185,6 @@ impl Cleaner for ScoopCleaner {
 
 /// Cleans Chocolatey download cache contents (`%LocalAppData%\Temp\chocolatey`).
 pub struct ChocolateyCleaner {
-    choco_available: bool,
     cache_dir: PathBuf,
     allowed_root: PathBuf,
 }
@@ -186,25 +192,22 @@ pub struct ChocolateyCleaner {
 impl ChocolateyCleaner {
     /// Creates a cleaner targeting `%LocalAppData%\Temp\chocolatey` within `%USERPROFILE%`.
     pub fn new() -> Self {
-        let choco_available = command_exists("choco");
         let home = dirs::home_dir();
         let cache_dir = home
             .as_ref()
-            .map(|h| local_app_data(h).join("Temp").join("chocolatey"))
+            .map(|h| windows_local_app_data(h).join("Temp").join("chocolatey"))
             .unwrap_or_default();
         let allowed_root = home.unwrap_or_default();
         Self {
-            choco_available,
             cache_dir,
             allowed_root,
         }
     }
 
-    /// Creates a cleaner with explicit `choco` availability, cache path, and safety root (used in tests).
+    /// Creates a cleaner with explicit cache path and safety root (used in tests).
     #[cfg(test)]
-    pub fn with_config(choco_available: bool, cache_dir: PathBuf, allowed_root: PathBuf) -> Self {
+    pub fn with_path(cache_dir: PathBuf, allowed_root: PathBuf) -> Self {
         Self {
-            choco_available,
             cache_dir,
             allowed_root,
         }
@@ -227,7 +230,7 @@ impl Cleaner for ChocolateyCleaner {
     }
 
     fn detect(&self) -> bool {
-        self.choco_available || self.cache_dir.exists()
+        self.cache_dir.exists()
     }
 
     fn estimate_size(&self) -> u64 {
@@ -261,7 +264,7 @@ impl WingetCacheCleaner {
         let home = dirs::home_dir();
         let path = home
             .as_ref()
-            .map(|h| local_app_data(h).join("Temp").join("WinGet"))
+            .map(|h| windows_local_app_data(h).join("Temp").join("WinGet"))
             .unwrap_or_default();
         let allowed_root = home.unwrap_or_default();
         Self { path, allowed_root }
@@ -363,6 +366,20 @@ mod tests {
         assert_eq!(scoop_freed.bytes, 2048);
         assert!(scoop_dir.exists());
         assert!(!scoop_dir.join("git#2.45.zip").exists());
+        let scoop_empty =
+            ScoopCleaner::with_config(true, scoop_dir.clone(), home.path().to_path_buf());
+        let empty_res = scoop_empty.clean(DeleteMode::Permanent);
+        assert_eq!(empty_res.status, CleanStatus::Freed);
+        assert_eq!(empty_res.bytes, 0);
+
+        let scoop_missing_dir = ScoopCleaner::with_config(
+            true,
+            home.path().join("scoop/nonexistent-cache"),
+            home.path().to_path_buf(),
+        );
+        let missing_res = scoop_missing_dir.clean(DeleteMode::Permanent);
+        assert_eq!(missing_res.status, CleanStatus::Freed);
+        assert_eq!(missing_res.bytes, 0);
     }
 
     #[test]
@@ -375,8 +392,7 @@ mod tests {
         std::fs::write(choco_dir.join("installer.msi"), vec![0u8; 512]).unwrap();
         std::fs::write(winget_dir.join("setup.exe"), vec![0u8; 1536]).unwrap();
 
-        let choco =
-            ChocolateyCleaner::with_config(false, choco_dir.clone(), home.path().to_path_buf());
+        let choco = ChocolateyCleaner::with_path(choco_dir.clone(), home.path().to_path_buf());
         assert_eq!(choco.category(), CleanCategory::System);
         assert!(choco.detect());
         assert_eq!(choco.estimate_size(), 512);
@@ -420,8 +436,7 @@ mod tests {
             home.path().join("missing-scoop"),
             home.path().to_path_buf(),
         );
-        let choco_missing = ChocolateyCleaner::with_config(
-            false,
+        let choco_missing = ChocolateyCleaner::with_path(
             home.path().join("missing-choco"),
             home.path().to_path_buf(),
         );
@@ -460,7 +475,7 @@ mod tests {
         let scoop_out =
             ScoopCleaner::with_config(false, outside_dir.clone(), home.path().to_path_buf());
         let choco_out =
-            ChocolateyCleaner::with_config(false, outside_dir.clone(), home.path().to_path_buf());
+            ChocolateyCleaner::with_path(outside_dir.clone(), home.path().to_path_buf());
         let winget_out =
             WingetCacheCleaner::with_path(outside_dir.clone(), home.path().to_path_buf());
 

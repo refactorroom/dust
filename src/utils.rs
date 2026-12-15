@@ -6,8 +6,8 @@ use walkdir::WalkDir;
 
 use crate::cli::DeleteMode;
 use crate::platform::{
-    find_command_in_path, is_blocked_path, is_blocked_system_path, normalize_for_comparison,
-    remove_symlink_path, strip_trailing_separators,
+    is_blocked_path, is_blocked_system_path, normalize_for_comparison, remove_symlink_path,
+    resolve_command_path, strip_trailing_separators,
 };
 
 const SECONDS_PER_DAY: u64 = 86_400;
@@ -148,12 +148,13 @@ pub fn is_older_than_days(path: &Path, days: u64, skip_dirs: &[&str]) -> bool {
 
 /// Returns `true` if `cmd` resolves to an executable file on `PATH` (or directly if it contains a separator).
 pub fn command_exists(cmd: &str) -> bool {
-    find_command_in_path(cmd)
+    resolve_command_path(cmd).is_some()
 }
 
 /// Runs `program` with `args` and returns its stdout on success.
 pub fn run_command_capture(program: &str, args: &[&str]) -> Result<String, DustError> {
-    let output = Command::new(program).args(args).output()?;
+    let executable = resolve_command_path(program).unwrap_or_else(|| PathBuf::from(program));
+    let output = Command::new(&executable).args(args).output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let detail = if stderr.is_empty() {

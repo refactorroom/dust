@@ -14,7 +14,7 @@ const WINDOWS_BLOCKED_DIRS: &[&str] = &[
     r"c:\programdata",
 ];
 
-#[allow(dead_code)]
+#[cfg_attr(not(windows), allow(dead_code))]
 const DEFAULT_WINDOWS_PATHEXT: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
 
 fn strip_verbatim_prefix(path_str: &str) -> Cow<'_, str> {
@@ -40,7 +40,7 @@ pub fn normalize_for_comparison(path: &Path) -> PathBuf {
 }
 
 /// Returns `true` if `path` is on the hardcoded macOS safety blocklist.
-#[allow(dead_code)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn is_blocked_macos_path(path: &Path) -> bool {
     path == Path::new("/")
         || MACOS_BLOCKED_PREFIXES
@@ -49,7 +49,7 @@ pub fn is_blocked_macos_path(path: &Path) -> bool {
 }
 
 /// Returns `true` if `path` is on the hardcoded Linux safety blocklist.
-#[allow(dead_code)]
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
 pub fn is_blocked_linux_path(path: &Path) -> bool {
     path == Path::new("/")
         || LINUX_BLOCKED_PREFIXES
@@ -58,7 +58,7 @@ pub fn is_blocked_linux_path(path: &Path) -> bool {
 }
 
 /// Returns `true` if `path_str` is a Windows drive root or on the hardcoded Windows safety blocklist.
-#[allow(dead_code)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn is_blocked_windows_str(path_str: &str) -> bool {
     let stripped = strip_verbatim_prefix(path_str);
     let normalized = stripped.replace('/', "\\");
@@ -168,11 +168,21 @@ pub fn strip_trailing_separators(path: &Path) -> PathBuf {
     if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && s.len() > 2 {
         return PathBuf::from(&s[..3]);
     }
+    if let Some(rest) = stripped.strip_prefix(r"\\?\") {
+        let rest_bytes = rest.as_bytes();
+        if rest_bytes.len() == 2
+            && rest_bytes[0].is_ascii_alphabetic()
+            && rest_bytes[1] == b':'
+            && s.len() > stripped.len()
+        {
+            return PathBuf::from(&s[..stripped.len() + 1]);
+        }
+    }
 
     PathBuf::from(stripped)
 }
 
-#[allow(dead_code)]
+#[cfg_attr(not(windows), allow(dead_code))]
 fn parse_pathext(pathext: Option<&str>) -> Vec<String> {
     let parsed: Vec<String> = pathext
         .unwrap_or_default()
@@ -199,6 +209,21 @@ fn parse_pathext(pathext: Option<&str>) -> Vec<String> {
     }
 }
 
+#[cfg(windows)]
+fn is_executable_file_with_exts(path: &Path, exts: &[String]) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    let dotted = format!(".{}", ext.to_ascii_lowercase());
+    exts.iter().any(|allowed| allowed == &dotted)
+}
+
 /// Returns `true` if `path` is an existing executable file on the current platform.
 pub fn is_executable_file(path: &Path) -> bool {
     #[cfg(unix)]
@@ -211,19 +236,9 @@ pub fn is_executable_file(path: &Path) -> bool {
 
     #[cfg(windows)]
     {
-        let Ok(meta) = std::fs::metadata(path) else {
-            return false;
-        };
-        if !meta.is_file() {
-            return false;
-        }
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            return false;
-        };
-        let dotted = format!(".{}", ext.to_ascii_lowercase());
         let pathext_env = std::env::var("PATHEXT").ok();
         let exts = parse_pathext(pathext_env.as_deref());
-        exts.iter().any(|allowed| allowed == &dotted)
+        is_executable_file_with_exts(path, &exts)
     }
 
     #[cfg(not(any(unix, windows)))]
@@ -235,24 +250,26 @@ pub fn is_executable_file(path: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn windows_candidate_exists(base: &Path, exts: &[String]) -> bool {
-    if is_executable_file(base) {
-        return true;
+fn resolve_windows_candidate(base: &Path, exts: &[String]) -> Option<PathBuf> {
+    if is_executable_file_with_exts(base, exts) {
+        return Some(base.to_path_buf());
     }
     for ext in exts {
         let mut candidate = base.as_os_str().to_os_string();
         candidate.push(ext);
-        if is_executable_file(Path::new(&candidate)) {
-            return true;
+        let candidate_path = PathBuf::from(candidate);
+        if is_executable_file_with_exts(&candidate_path, exts) {
+            return Some(candidate_path);
         }
     }
-    false
+    None
 }
 
-/// Returns `true` if `cmd` resolves to an executable file on `PATH` (or directly if it contains a separator).
-pub fn find_command_in_path(cmd: &str) -> bool {
+/// Resolves `cmd` to an executable path on `PATH` (or directly if it contains a path separator),
+/// including Windows `PATHEXT` shims such as `.exe`, `.cmd`, and `.bat`.
+pub fn resolve_command_path(cmd: &str) -> Option<PathBuf> {
     if cmd.is_empty() {
-        return false;
+        return None;
     }
 
     let cmd_path = Path::new(cmd);
@@ -262,23 +279,23 @@ pub fn find_command_in_path(cmd: &str) -> bool {
         let pathext_env = std::env::var("PATHEXT").ok();
         let exts = parse_pathext(pathext_env.as_deref());
         if cmd_path.components().count() > 1 {
-            return windows_candidate_exists(cmd_path, &exts);
+            return resolve_windows_candidate(cmd_path, &exts);
         }
-        let Some(path_var) = std::env::var_os("PATH") else {
-            return false;
-        };
-        std::env::split_paths(&path_var).any(|dir| windows_candidate_exists(&dir.join(cmd), &exts))
+        let path_var = std::env::var_os("PATH")?;
+        std::env::split_paths(&path_var)
+            .find_map(|dir| resolve_windows_candidate(&dir.join(cmd), &exts))
     }
 
     #[cfg(not(windows))]
     {
         if cmd_path.components().count() > 1 {
-            return is_executable_file(cmd_path);
+            return is_executable_file(cmd_path).then(|| cmd_path.to_path_buf());
         }
-        let Some(path_var) = std::env::var_os("PATH") else {
-            return false;
-        };
-        std::env::split_paths(&path_var).any(|dir| is_executable_file(&dir.join(cmd)))
+        let path_var = std::env::var_os("PATH")?;
+        std::env::split_paths(&path_var).find_map(|dir| {
+            let candidate = dir.join(cmd);
+            is_executable_file(&candidate).then_some(candidate)
+        })
     }
 }
 
@@ -309,16 +326,30 @@ pub fn remove_symlink_path(link_path: &Path) -> std::io::Result<()> {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn xdg_dir(env_var: &str, home: &Path, default_rel: &str) -> PathBuf {
-    std::env::var_os(env_var)
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn resolve_xdg_dir(value: Option<std::ffi::OsString>, home: &Path, default_rel: &str) -> PathBuf {
+    value
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(default_rel))
 }
 
-#[cfg(windows)]
-fn windows_local_app_data(home: &Path) -> PathBuf {
+/// Returns `$XDG_CACHE_HOME` when set to a non-empty absolute path, otherwise `home/.cache`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn xdg_cache_home(home: &Path) -> PathBuf {
+    resolve_xdg_dir(std::env::var_os("XDG_CACHE_HOME"), home, ".cache")
+}
+
+/// Returns `$XDG_DATA_HOME` when set to a non-empty absolute path, otherwise `home/.local/share`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn xdg_data_home(home: &Path) -> PathBuf {
+    resolve_xdg_dir(std::env::var_os("XDG_DATA_HOME"), home, ".local/share")
+}
+
+/// Returns `%LOCALAPPDATA%` when set to a non-empty path, otherwise `home/AppData/Local`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn windows_local_app_data(home: &Path) -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -326,7 +357,6 @@ fn windows_local_app_data(home: &Path) -> PathBuf {
 }
 
 /// Returns the platform-appropriate fallback Go build cache directory.
-#[allow(dead_code)]
 pub fn go_cache_fallback(home: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
@@ -334,7 +364,7 @@ pub fn go_cache_fallback(home: &Path) -> PathBuf {
     }
     #[cfg(target_os = "linux")]
     {
-        xdg_dir("XDG_CACHE_HOME", home, ".cache").join("go-build")
+        xdg_cache_home(home).join("go-build")
     }
     #[cfg(windows)]
     {
@@ -347,7 +377,6 @@ pub fn go_cache_fallback(home: &Path) -> PathBuf {
 }
 
 /// Returns the platform-appropriate fallback npm cache directory.
-#[allow(dead_code)]
 pub fn npm_cache_fallback(home: &Path) -> PathBuf {
     #[cfg(windows)]
     {
@@ -360,7 +389,6 @@ pub fn npm_cache_fallback(home: &Path) -> PathBuf {
 }
 
 /// Returns the platform-appropriate fallback pnpm store directory.
-#[allow(dead_code)]
 pub fn pnpm_store_fallback(home: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
@@ -368,9 +396,7 @@ pub fn pnpm_store_fallback(home: &Path) -> PathBuf {
     }
     #[cfg(target_os = "linux")]
     {
-        xdg_dir("XDG_DATA_HOME", home, ".local/share")
-            .join("pnpm")
-            .join("store")
+        xdg_data_home(home).join("pnpm").join("store")
     }
     #[cfg(windows)]
     {
@@ -383,7 +409,6 @@ pub fn pnpm_store_fallback(home: &Path) -> PathBuf {
 }
 
 /// Returns the platform-appropriate fallback Yarn cache directory.
-#[allow(dead_code)]
 pub fn yarn_cache_fallback(home: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
@@ -391,7 +416,7 @@ pub fn yarn_cache_fallback(home: &Path) -> PathBuf {
     }
     #[cfg(target_os = "linux")]
     {
-        xdg_dir("XDG_CACHE_HOME", home, ".cache").join("yarn")
+        xdg_cache_home(home).join("yarn")
     }
     #[cfg(windows)]
     {
@@ -449,6 +474,22 @@ mod tests {
         assert_eq!(
             strip_trailing_separators(Path::new("///")),
             PathBuf::from("/")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new(r"C:\")),
+            PathBuf::from(r"C:\")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new("C:/")),
+            PathBuf::from("C:/")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new(r"\\?\C:\")),
+            PathBuf::from(r"\\?\C:\")
+        );
+        assert_eq!(
+            strip_trailing_separators(Path::new(r"\\?\C:/")),
+            PathBuf::from(r"\\?\C:/")
         );
         assert_eq!(strip_trailing_separators(Path::new("")), PathBuf::from(""));
     }
@@ -538,5 +579,49 @@ mod tests {
         assert!(pnpm_store_fallback(home).ends_with("store"));
         assert!(!npm_cache_fallback(home).as_os_str().is_empty());
         assert!(!yarn_cache_fallback(home).as_os_str().is_empty());
+    }
+
+    #[test]
+    fn resolve_xdg_dir_rejects_relative_and_empty_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let custom_abs = tmp.path().join("custom-cache");
+        assert_eq!(
+            resolve_xdg_dir(Some(custom_abs.as_os_str().to_os_string()), &home, ".cache"),
+            custom_abs
+        );
+        assert_eq!(
+            resolve_xdg_dir(
+                Some(std::ffi::OsString::from("relative/cache")),
+                &home,
+                ".cache"
+            ),
+            home.join(".cache")
+        );
+        assert_eq!(
+            resolve_xdg_dir(Some(std::ffi::OsString::from("")), &home, ".cache"),
+            home.join(".cache")
+        );
+        assert_eq!(
+            resolve_xdg_dir(None, &home, ".local/share"),
+            home.join(".local/share")
+        );
+    }
+
+    #[test]
+    fn resolve_command_path_returns_executable_path_or_none() {
+        assert!(resolve_command_path("").is_none());
+        assert!(resolve_command_path("definitely_nonexistent_dust_binary_xyz").is_none());
+
+        #[cfg(unix)]
+        {
+            let resolved = resolve_command_path("sh").expect("sh should resolve on Unix");
+            assert!(resolved.is_file());
+        }
+        #[cfg(windows)]
+        {
+            let resolved = resolve_command_path("cmd").expect("cmd should resolve on Windows");
+            assert!(resolved.is_file());
+        }
     }
 }

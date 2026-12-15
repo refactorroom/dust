@@ -31,7 +31,7 @@ Use `--system` (or the backwards-compatible `--macos` alias) to clean caches spe
   - CocoaPods cache (`~/Library/Caches/CocoaPods`, contents only)
 - **Linux**:
   - Linuxbrew cache (`brew cleanup --prune=all` or `$HOMEBREW_CACHE` / `$XDG_CACHE_HOME/Homebrew`, contents only)
-  - Flatpak unused runtimes & cache (`flatpak uninstall --unused -y` on permanent delete, or `$XDG_CACHE_HOME/flatpak`, contents only)
+  - Flatpak unused runtimes & cache (`flatpak uninstall --user --unused --noninteractive -y` on permanent delete, or `$XDG_CACHE_HOME/flatpak`, contents only)
   - XDG Dev & Thumbnail caches (`thumbnails`, `pip`, `mypy`, `pre-commit`, `typescript`, `node-gyp` under `$XDG_CACHE_HOME` / `~/.cache`, contents only)
 - **Windows**:
   - NuGet cache (`dotnet nuget locals all --clear` or `$NUGET_PACKAGES` / `%USERPROFILE%\.nuget\packages`, contents only)
@@ -53,11 +53,13 @@ Download the archive for your platform from the [GitHub Releases](../../releases
 - **macOS (Universal — Apple Silicon + Intel):** `dust-universal-apple-darwin.tar.gz`
   ```bash
   tar -xzf dust-universal-apple-darwin.tar.gz
+  install -d ~/.cargo/bin
   install -m 755 dust ~/.cargo/bin/dust
   ```
 - **Linux (`x86_64` / `aarch64`):** `dust-x86_64-unknown-linux-gnu.tar.gz` or `dust-aarch64-unknown-linux-gnu.tar.gz`
   ```bash
   tar -xzf dust-x86_64-unknown-linux-gnu.tar.gz
+  install -d ~/.local/bin
   install -m 755 dust ~/.local/bin/dust
   ```
 - **Windows (`x86_64`):** `dust-x86_64-pc-windows-msvc.zip`

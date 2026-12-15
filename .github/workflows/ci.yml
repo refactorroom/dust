@@ -7,6 +7,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -141,7 +144,7 @@ jobs:
 
       - name: Generate SHA256 checksums
         working-directory: release-assets
-        run: sha256sum * > SHA256SUMS.txt
+        run: sha256sum *.tar.gz *.zip > SHA256SUMS.txt
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
