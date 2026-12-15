@@ -105,6 +105,7 @@ fn cli_projects_declined_confirmation_preserves_artifacts() {
     assert!(proj.join("target/blob").exists());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn desktop_filters_by_name_and_rejects_unconfirmed_changes() {
     let home = create_home_tempdir();
@@ -156,7 +157,7 @@ fn desktop_filters_by_name_and_rejects_unconfirmed_changes() {
 }
 
 #[test]
-fn cli_system_and_macos_alias_dry_run_succeed() {
+fn unsupported_macos_is_explicit() {
     let tmp = create_home_tempdir();
     for flag in ["--system", "--macos"] {
         let output = Command::new(env!("CARGO_BIN_EXE_dust"))
@@ -169,6 +170,11 @@ fn cli_system_and_macos_alias_dry_run_succeed() {
             .output()
             .unwrap();
 
+        if flag == "--macos" && !cfg!(target_os = "macos") {
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported"));
+            continue;
+        }
         assert!(
             output.status.success(),
             "flag {flag} failed, stderr: {}",
@@ -181,4 +187,31 @@ fn cli_system_and_macos_alias_dry_run_succeed() {
             "flag {flag} stdout:\n{stdout}"
         );
     }
+}
+
+#[test]
+fn scan_contract() {
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path();
+    std::fs::write(root.join("package.json"), "{}").unwrap();
+    for (name, bytes) in [("node_modules", "abcdef"), ("dist", "abc")] {
+        std::fs::create_dir(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join("blob"), bytes).unwrap();
+    }
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dust"))
+            .env("PATH", "")
+            .env("HOME", root)
+            .args(["scan", "--projects"])
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(String::from_utf8_lossy(&run(&["--aggressive"]).stdout).contains("Total: 9 B"));
+    assert!(String::from_utf8_lossy(&run(&[]).stdout).contains("Total: 6 B"));
+    for flag in ["--trash", "--yes", "--all"] {
+        assert!(!run(&[flag]).status.success())
+    }
+    assert!(root.join("dist/blob").exists());
 }

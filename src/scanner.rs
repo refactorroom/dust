@@ -1,9 +1,9 @@
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use rayon::prelude::*;
+use std::sync::atomic::AtomicBool;
 
-use crate::utils::{dir_size, is_older_than_days};
+use crate::{platform, utils::dir_size};
 
 const SKIP_MTIME_DIRS: &[&str] = &[
     "node_modules",
@@ -62,12 +62,6 @@ pub struct ProjectArtifact {
     pub size: u64,
 }
 
-struct Candidate {
-    path: PathBuf,
-    project_root: PathBuf,
-    kind: ArtifactKind,
-}
-
 fn candidate_kind(name: &str, aggressive: bool) -> Option<(ArtifactKind, &'static str)> {
     match name {
         "node_modules" => Some((ArtifactKind::NodeModules, "package.json")),
@@ -80,86 +74,67 @@ fn candidate_kind(name: &str, aggressive: bool) -> Option<(ArtifactKind, &'stati
     }
 }
 
-fn collect_candidates(dir: &Path, aggressive: bool) -> Vec<Candidate> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-
-    let mut has_package_json: Option<bool> = None;
-    let mut has_cargo_toml: Option<bool> = None;
-    let mut candidates = Vec::new();
-    let mut subdirs = Vec::new();
-
-    for entry in entries.flatten() {
-        // `DirEntry::file_type` does not follow symlinks.
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if !file_type.is_dir() {
-            continue;
+pub(crate) fn discover(
+    config: &ScanConfig,
+    cancel: &AtomicBool,
+    warnings: &mut Vec<String>,
+) -> Vec<ProjectArtifact> {
+    let mut found = Vec::new();
+    let root = match std::path::absolute(&config.root) {
+        Ok(p) => p,
+        Err(e) => {
+            warnings.push(e.to_string());
+            return found;
         }
-
-        let file_name = entry.file_name();
-        if let Some((kind, marker)) = file_name
-            .to_str()
-            .and_then(|name| candidate_kind(name, aggressive))
-        {
-            let has_marker = match marker {
-                "package.json" => {
-                    *has_package_json.get_or_insert_with(|| dir.join(marker).is_file())
+    };
+    if let Err(e) = platform::validate_root(&root) {
+        warnings.push(e);
+        return found;
+    }
+    let errors = crate::walk::visit(&root, cancel, |path, meta| {
+        if path == root {
+            return true;
+        }
+        if !meta.is_dir() {
+            return false;
+        }
+        let name = path.file_name().unwrap().to_string_lossy();
+        if let Some((kind, marker)) = candidate_kind(&name, config.aggressive) {
+            let parent = path.parent().unwrap();
+            let manifest = parent.join(marker);
+            match manifest.symlink_metadata() {
+                Ok(m) if m.is_file() && !platform::link(&m) => {
+                    if let Some(days) = config.older_than_days {
+                        if !crate::utils::inactive(parent, days, SKIP_MTIME_DIRS, cancel, warnings)
+                        {
+                            return false;
+                        }
+                    }
+                    found.push(ProjectArtifact {
+                        path: config.root.join(path.strip_prefix(&root).unwrap()),
+                        project_root: parent.to_owned(),
+                        kind,
+                        size: 0,
+                    });
+                    return false;
                 }
-                "Cargo.toml" => *has_cargo_toml.get_or_insert_with(|| dir.join(marker).is_file()),
-                _ => dir.join(marker).is_file(),
-            };
-            if has_marker {
-                candidates.push(Candidate {
-                    path: entry.path(),
-                    project_root: dir.to_path_buf(),
-                    kind,
-                });
-                continue;
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    warnings.push(format!("{}: {e}", manifest.display()))
+                }
+                _ => {}
             }
         }
-
-        if file_name.to_string_lossy().starts_with('.') {
-            continue;
-        }
-
-        subdirs.push(entry.path());
-    }
-
-    if !subdirs.is_empty() {
-        let nested: Vec<Candidate> = subdirs
-            .into_par_iter()
-            .flat_map(|sub| collect_candidates(&sub, aggressive))
-            .collect();
-        candidates.extend(nested);
-    }
-
-    candidates
+        !name.starts_with('.')
+    });
+    warnings.extend(errors);
+    found
 }
 
-/// Scans `config.root` in parallel for verified project artifacts, sorted largest-first.
 pub fn scan_projects(config: &ScanConfig) -> Vec<ProjectArtifact> {
-    let candidates = collect_candidates(&config.root, config.aggressive);
-
-    let mut artifacts: Vec<ProjectArtifact> = candidates
-        .into_par_iter()
-        .filter(|candidate| match config.older_than_days {
-            Some(days) => is_older_than_days(&candidate.project_root, days, SKIP_MTIME_DIRS),
-            None => true,
-        })
-        .map(|candidate| {
-            let size = dir_size(&candidate.path);
-            ProjectArtifact {
-                path: candidate.path,
-                project_root: candidate.project_root,
-                kind: candidate.kind,
-                size,
-            }
-        })
-        .collect();
-
+    let mut artifacts = discover(config, &AtomicBool::new(false), &mut Vec::new());
+    for artifact in &mut artifacts {
+        artifact.size = dir_size(&artifact.path)
+    }
     artifacts.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
     artifacts
 }

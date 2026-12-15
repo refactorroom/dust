@@ -347,13 +347,9 @@ pub fn xdg_data_home(home: &Path) -> PathBuf {
     resolve_xdg_dir(std::env::var_os("XDG_DATA_HOME"), home, ".local/share")
 }
 
-/// Returns `%LOCALAPPDATA%` when set to a non-empty path, otherwise `home/AppData/Local`.
-#[cfg_attr(not(windows), allow(dead_code))]
-pub fn windows_local_app_data(home: &Path) -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join("AppData").join("Local"))
+#[cfg(windows)]
+pub fn windows_local_app_data(_home: &Path) -> PathBuf {
+    dirs::data_local_dir().unwrap_or_default()
 }
 
 /// Returns the platform-appropriate fallback Go build cache directory.
@@ -624,4 +620,62 @@ mod tests {
             assert!(resolved.is_file());
         }
     }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn local_path(_: &Path) -> bool {
+    true
+}
+
+#[cfg(windows)]
+pub(crate) fn local_path(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return false;
+    };
+    let drive = [letter as u16, 58, 92, 0];
+    // SAFETY: drive is a null-terminated UTF-16 drive root.
+    matches!(unsafe { GetDriveTypeW(drive.as_ptr()) }, 2 | 3 | 6)
+        && !path.components().any(|c| {
+            let part = c.as_os_str().to_string_lossy().to_ascii_lowercase();
+            part == "wsl"
+                || part == "lxss"
+                || part.ends_with(".vhdx")
+                || part.starts_with("canonicalgrouplimited.")
+                || part.starts_with("thedebianproject.")
+        })
+}
+
+pub(crate) fn link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return true;
+        }
+    }
+    meta.is_symlink()
+}
+
+pub(crate) fn validate_root(path: &Path) -> Result<(), String> {
+    if !path.is_absolute()
+        || path.parent().is_none()
+        || !local_path(path)
+        || path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("ambiguous, network, WSL or filesystem root".into());
+    }
+    #[cfg(windows)]
+    for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        if link(&part.symlink_metadata().map_err(|e| e.to_string())?) {
+            return Err("reparse point".into());
+        }
+    }
+    Ok(())
 }

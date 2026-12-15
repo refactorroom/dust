@@ -11,10 +11,13 @@ use crate::ui;
 #[derive(Parser, Debug, Clone)]
 #[command(
     name = "dust",
+    args_conflicts_with_subcommands = true,
     version,
     about = "A cross-platform CLI & TUI cache cleaner for developer and system caches"
 )]
 pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<crate::inspect::Command>,
     /// Private protocol for the bundled macOS app.
     #[arg(long, hide = true)]
     pub desktop: bool,
@@ -22,7 +25,7 @@ pub struct Cli {
     #[arg(long, hide = true, requires = "desktop")]
     pub cache: Vec<String>,
 
-    /// Clean all supported developer and system caches
+    /// Select Go, Rust, Node and (on macOS) macOS caches
     #[arg(long)]
     pub all: bool,
 
@@ -39,8 +42,11 @@ pub struct Cli {
     pub node: bool,
 
     /// Clean OS-specific developer and system caches (macOS: Xcode DerivedData, Homebrew, and CocoaPods; Linux: Linuxbrew, Flatpak, XDG; Windows: NuGet, Scoop, Chocolatey, WinGet)
-    #[arg(long, alias = "macos")]
+    #[arg(long)]
     pub system: bool,
+    /// Select macOS caches (unsupported on other hosts)
+    #[arg(long)]
+    pub macos: bool,
 
     /// Scan a project root directory for build artifacts (target, node_modules, etc.)
     #[arg(long, value_name = "PATH")]
@@ -80,7 +86,7 @@ impl Cli {
             go: self.go,
             rust: self.rust,
             node: self.node,
-            system: self.system,
+            system: self.system || (self.macos && cfg!(target_os = "macos")),
         }
     }
 
@@ -94,7 +100,7 @@ impl Cli {
 
     /// Returns true if any explicit category cleaner flag was provided.
     pub fn has_any_cleaner_flag(&self) -> bool {
-        self.all || self.go || self.rust || self.node || self.system
+        self.all || self.go || self.rust || self.node || self.system || self.macos
     }
 
     /// Returns true when the interactive TUI should be launched.
@@ -191,15 +197,32 @@ mod tests {
     }
 
     #[test]
-    fn system_flag_and_macos_alias_both_enable_system_cleaners() {
-        let with_system = Cli::try_parse_from(["dust", "--system"]).unwrap();
-        assert!(with_system.system);
-        assert!(with_system.has_any_cleaner_flag());
-        assert!(!with_system.should_launch_tui());
-
-        let with_macos_alias = Cli::try_parse_from(["dust", "--macos"]).unwrap();
-        assert!(with_macos_alias.system);
-        assert!(with_macos_alias.has_any_cleaner_flag());
-        assert!(!with_macos_alias.should_launch_tui());
+    fn legacy_flags() {
+        for flag in ["--go", "--rust", "--node", "--macos", "--system", "--all"] {
+            let cli = Cli::try_parse_from(["dust", flag, "-n", "--trash"]).unwrap();
+            assert!(!cli.should_launch_tui());
+            assert_eq!(cli.delete_mode(), DeleteMode::DryRun);
+            assert_eq!(cli.system, flag == "--system");
+            let c = cli.caches();
+            assert_eq!(
+                (c.go, c.rust, c.node),
+                (
+                    matches!(flag, "--go" | "--all"),
+                    matches!(flag, "--rust" | "--all"),
+                    matches!(flag, "--node" | "--all")
+                )
+            );
+            assert_eq!(
+                c.system,
+                flag == "--system"
+                    || (cfg!(target_os = "macos") && matches!(flag, "--macos" | "--all"))
+            );
+        }
+        assert!(Cli::try_parse_from(["dust", "-n"])
+            .unwrap()
+            .should_launch_tui());
+        let p = Cli::try_parse_from(["dust", "--projects", ".", "--aggressive"]).unwrap();
+        assert!(!p.should_launch_tui());
+        assert!(p.projects_config().unwrap().aggressive);
     }
 }

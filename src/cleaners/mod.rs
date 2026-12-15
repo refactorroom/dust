@@ -7,13 +7,14 @@ use crate::utils::{
 use crate::{Caches, DeleteMode};
 
 mod go;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg(target_os = "linux")]
 mod linux;
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(target_os = "macos")]
 mod macos;
 mod node;
 mod rust;
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) use rust::CACHE_SUBDIRS;
+#[cfg(target_os = "windows")]
 mod windows;
 
 /// High-level category of a cache cleaner.
@@ -327,7 +328,7 @@ mod tests {
             .all(|c| c.category() == CleanCategory::System));
 
         let all = build_cleaners(Caches::ALL);
-        assert_eq!(all.len(), 5 + expected_system_count);
+        assert_eq!(all.len(), if cfg!(target_os = "macos") { 8 } else { 5 });
         assert_eq!(all[0].category(), CleanCategory::Go);
         assert_eq!(all[1].category(), CleanCategory::Rust);
         assert_eq!(all[2].category(), CleanCategory::Node);

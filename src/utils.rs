@@ -115,35 +115,54 @@ pub fn dir_size(path: &Path) -> u64 {
         .sum()
 }
 
-/// Returns the most recent modification time under `path`, skipping directory names in `skip_dirs`.
-pub fn latest_mtime(path: &Path, skip_dirs: &[&str]) -> Option<SystemTime> {
-    WalkDir::new(path)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|entry| {
-            if entry.depth() > 0 && entry.file_type().is_dir() {
-                if let Some(name) = entry.file_name().to_str() {
-                    return !skip_dirs.contains(&name);
-                }
-            }
-            true
-        })
-        .filter_map(|entry| entry.ok())
-        .filter_map(|entry| entry.metadata().ok())
-        .filter_map(|meta| meta.modified().ok())
-        .max()
+fn latest(
+    path: &Path,
+    skip_dirs: &[&str],
+    cancel: &std::sync::atomic::AtomicBool,
+    warnings: &mut Vec<String>,
+) -> Option<SystemTime> {
+    let mut latest = None;
+    let before = warnings.len();
+    let errors = crate::walk::visit(path, cancel, |p, meta| {
+        if p != path
+            && meta.is_dir()
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| skip_dirs.contains(&n))
+        {
+            return false;
+        }
+        match meta.modified() {
+            Ok(t) => latest = latest.max(Some(t)),
+            Err(e) => warnings.push(format!("{}: {e}", p.display())),
+        }
+        true
+    });
+    warnings.extend(errors);
+    if warnings.len() != before || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        None
+    } else {
+        latest
+    }
 }
-
-/// Returns `true` if `path` has a latest modification time at least `days` days in the past.
-pub fn is_older_than_days(path: &Path, days: u64, skip_dirs: &[&str]) -> bool {
-    let Some(mtime) = latest_mtime(path, skip_dirs) else {
-        return false;
-    };
-    let threshold = Duration::from_secs(days.saturating_mul(SECONDS_PER_DAY));
-    SystemTime::now()
-        .duration_since(mtime)
-        .map(|elapsed| elapsed >= threshold)
-        .unwrap_or(false)
+#[cfg(test)]
+fn latest_mtime(path: &Path, skip_dirs: &[&str]) -> Option<SystemTime> {
+    latest(path, skip_dirs, &false.into(), &mut vec![])
+}
+#[cfg(test)]
+fn is_older_than_days(path: &Path, days: u64, skip_dirs: &[&str]) -> bool {
+    inactive(path, days, skip_dirs, &false.into(), &mut vec![])
+}
+pub(crate) fn inactive(
+    path: &Path,
+    days: u64,
+    skip_dirs: &[&str],
+    cancel: &std::sync::atomic::AtomicBool,
+    warnings: &mut Vec<String>,
+) -> bool {
+    latest(path, skip_dirs, cancel, warnings)
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age >= Duration::from_secs(days.saturating_mul(SECONDS_PER_DAY)))
 }
 
 /// Returns `true` if `cmd` resolves to an executable file on `PATH` (or directly if it contains a separator).

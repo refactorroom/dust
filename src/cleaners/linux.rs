@@ -4,9 +4,9 @@ use crate::cleaners::{
     clean_dirs_with_mode, clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes,
     CleanCategory, CleanResult, Cleaner,
 };
-use crate::DeleteMode;
 use crate::platform::{xdg_cache_home, xdg_data_home};
 use crate::utils::command_exists;
+use crate::DeleteMode;
 
 /// Cleans Linuxbrew download caches via `brew cleanup --prune=all` or direct cache directory cleanup.
 pub struct LinuxbrewCleaner {
@@ -259,7 +259,6 @@ impl XdgDevCacheCleaner {
                 let cache = xdg_cache_home(h);
                 vec![
                     cache.join("thumbnails"),
-                    cache.join("pip"),
                     cache.join("mypy"),
                     cache.join("pre-commit"),
                     cache.join("typescript"),

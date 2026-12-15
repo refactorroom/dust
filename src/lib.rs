@@ -12,9 +12,15 @@
 //! ```
 
 mod cleaners;
+mod measure;
 mod platform;
+mod query;
+pub use measure::{ScanReport, ScanRow, Scope};
+mod providers;
+pub use providers::{ScanRequest, PROVIDERS};
 mod scanner;
 mod utils;
+mod walk;
 
 use cleaners::{clean_project_path, Cleaner};
 pub use cleaners::{CleanCategory, CleanResult, CleanStatus};
@@ -46,12 +52,12 @@ pub struct Caches {
 }
 
 impl Caches {
-    /// Include every registered cache family.
+    /// Include the original four families where supported.
     pub const ALL: Self = Self {
         go: true,
         rust: true,
         node: true,
-        system: true,
+        system: cfg!(target_os = "macos"),
     };
 }
 
@@ -117,7 +123,11 @@ impl Plan {
                     action: Action::Cache(cleaner),
                 });
             } else {
-                plan.skipped.push(cleaner.clean(DeleteMode::DryRun));
+                plan.skipped.push(cleaners::skipped_result(
+                    cleaner.name(),
+                    cleaner.category(),
+                    "tool or cache unavailable",
+                ));
             }
         }
         if let Some(config) = projects {

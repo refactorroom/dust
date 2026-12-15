@@ -59,12 +59,12 @@ enum CleanProgress {
 }
 
 /// RAII guard that manages raw mode, alternate screen, and panic restoration.
-struct TerminalGuard {
-    terminal: Terminal<CrosstermBackend<Stdout>>,
+pub(super) struct TerminalGuard {
+    pub(super) terminal: Terminal<CrosstermBackend<Stdout>>,
 }
 
 impl TerminalGuard {
-    fn new() -> anyhow::Result<Self> {
+    pub(super) fn new() -> anyhow::Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
         if let Err(err) = execute!(stdout, EnterAlternateScreen) {
@@ -437,7 +437,7 @@ mod tests {
             CleanProgress::Started { label },
             CleanProgress::ItemDone { result: CleanResult { status: CleanStatus::Error(_), .. } },
             CleanProgress::Finished { .. },
-        ] if label == "0/target"));
+        ] if std::path::Path::new(label) == std::path::Path::new("0/target")));
     }
 
     #[test]

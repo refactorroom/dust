@@ -5,7 +5,8 @@ use crate::cleaners::{
 };
 use crate::DeleteMode;
 
-const CACHE_SUBDIRS: [&str; 4] = ["registry/cache", "registry/src", "git/checkouts", "git/db"];
+pub(crate) const CACHE_SUBDIRS: [&str; 4] =
+    ["registry/cache", "registry/src", "git/checkouts", "git/db"];
 
 /// Cleans Rust Cargo registry and git cache directories while preserving `~/.cargo/bin`.
 pub struct RustCleaner {

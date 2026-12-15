@@ -8,7 +8,7 @@ See which developer caches take up the most space on **macOS**, **Linux**, and *
 
 ## Supported Platforms
 
-| Platform | Architecture | System Cleaner (`--system`, alias `--macos`) | Trash Integration (`--trash`) |
+| Platform | Architecture | System Cleaner (`--system`) | Trash Integration (`--trash`) |
 | --- | --- | --- | --- |
 | **macOS** | Apple Silicon (`aarch64`) & Intel (`x86_64`, universal binary) | Xcode DerivedData, Homebrew, CocoaPods | macOS Trash |
 | **Linux** | `x86_64`, `aarch64` | Linuxbrew, Flatpak, XDG dev & thumbnail caches | Freedesktop Trash |
@@ -18,7 +18,7 @@ See which developer caches take up the most space on **macOS**, **Linux**, and *
 
 ### macOS Desktop App
 
-On an Apple Silicon Mac running macOS 14 or later, open `Dust-0.1.1-macOS-arm64.pkg` and follow the steps in Installer. Quit Dust first if you are upgrading. The package installs `/Applications/Dust.app` and leaves your caches and shell commands alone.
+On an Apple Silicon Mac running macOS 14 or later, open `Dust-0.2.0-macOS-arm64.pkg` and follow the steps in Installer. Quit Dust first if you are upgrading. The package installs `/Applications/Dust.app` and leaves your caches and shell commands alone.
 
 The local installer is unsigned and has not been notarized by Apple. If macOS blocks it, you can build the app from source.
 
@@ -62,21 +62,38 @@ Use **Rescan** (`⌘R`) to refresh the list. The bunny hops when the scan finish
 
 The desktop app uses Trash for every cleanup. For local project folders, dry runs, and scripts, use the terminal tools below. The previews use sample data.
 
-### Linux & Windows (CLI / TUI)
+### Rust CLI and TUI on all platforms
+
+Use stable Rust and your platform’s linker. The terminal build needs no Swift, app signing or icon tools.
 
 ```sh
 # Linux / macOS CLI only
-cargo build --release
+cargo build --locked --release
 # or: cargo install --path .
 ```
 
 ```powershell
 # Windows
-cargo build --release
+cargo build --locked --release
 # Binary: target\release\dust.exe
 # Or install directly into Cargo's bin directory:
 cargo install --path .
 ```
+
+## Read-only inspection
+
+Run `dust scan` for a plain report of all supported global scan providers. Use the binary in `target/release` after a source build. Nothing in the report can be cleaned from this command.
+
+```sh
+dust scan
+dust scan --ecosystem bun --ecosystem uv --tui
+dust scan --projects "my workspace" --aggressive
+dust scan --projects . --older-than 30 --ecosystem cargo
+```
+
+Choose `go`, `cargo`, `npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, `gopls`, `golangci-lint`, `playwright` or `macos`. A project root alone selects only projects. Repeat `--ecosystem` to add globals. Bun, pip, uv, gopls, golangci-lint and Playwright are inspection-only in 0.2.0. The desktop app and cleanup checklist keep their original global selection.
+
+The total counts logical file lengths once per known file identity. Shared rows identify the first owner in native path order. Partial sizes omit unreadable files. Warnings explain skipped roots and unavailable tools. Use Ctrl-C to cancel or press q in the read-only TUI. Omit `--tui` when piping output. See [provider rules and limitations](docs/releases/0.2.0.md).
 
 ## Terminal quick start
 
@@ -137,14 +154,15 @@ The age filter uses the latest modification time in each project, skipping `.git
 
 ## What dust scans
 
-`--all` includes the four global categories. Project scans always require `--projects PATH`.
+`--all` selects Go, Rust, Node and macOS. The macOS category is omitted on other hosts, where an explicit `--macos` returns an unsupported error. Linux and Windows system cleanup requires explicit `--system`. Project scans always require `--projects PATH`.
 
 | Flag | Targets |
 | --- | --- |
 | `--go` | Go build and module caches from `go env`, with OS-native fallbacks (`~/Library/Caches/go-build` on macOS, `$XDG_CACHE_HOME/go-build` on Linux, `%LocalAppData%\go-build` on Windows, and `~/go/pkg/mod`) |
 | `--rust` | `registry/cache`, `registry/src`, `git/checkouts` and `git/db` under `$CARGO_HOME` or `~/.cargo`. Installed binaries are preserved. |
 | `--node` | npm cache, pnpm store, and Yarn cache with OS-native fallbacks |
-| `--system` (alias `--macos`) | **macOS**: Xcode DerivedData, Homebrew, CocoaPods. **Linux**: Linuxbrew, Flatpak (`--user --unused`), XDG dev & thumbnail caches. **Windows**: NuGet, Scoop, Chocolatey, WinGet. |
+| `--macos` | Homebrew, Xcode DerivedData and CocoaPods on macOS only |
+| `--system` | **macOS**: Xcode DerivedData, Homebrew, CocoaPods. **Linux**: Linuxbrew, Flatpak (`--user --unused`), XDG dev & thumbnail caches. **Windows**: NuGet, Scoop, Chocolatey, WinGet. |
 | `--projects PATH` | `target` beside `Cargo.toml` and `node_modules` beside `package.json` |
 | `--projects PATH --aggressive` | Also includes `.next`, `.nuxt`, `dist` and `build` beside `package.json` |
 

@@ -4,7 +4,7 @@ use crate::cleaners::{
     clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes, CleanCategory,
     CleanResult, Cleaner,
 };
-use crate::utils::{command_exists, run_command_capture};
+use crate::utils::command_exists;
 use crate::DeleteMode;
 
 #[derive(Debug)]
@@ -57,7 +57,8 @@ impl NodeCleanerInner {
         let available = command_exists(spec.command);
         let home = dirs::home_dir();
         let cache_dir = if available {
-            let stdout = run_command_capture(spec.command, spec.cache_dir_args).ok();
+            let stdout =
+                crate::query::query(spec.command, spec.cache_dir_args, None, &false.into()).ok();
             parse_cache_dir_output(stdout.as_deref(), home.as_deref(), spec.fallback)
         } else {
             None

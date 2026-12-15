@@ -29,7 +29,10 @@ fn discovered_targets_keep_their_identity_across_worker_handoff() -> std::io::Re
     assert_eq!(plan.estimated_bytes(), 9);
     let small = &plan.targets[1];
     assert_eq!(small.category(), CleanCategory::Project);
-    assert_eq!(small.label(), "small/target");
+    assert_eq!(
+        std::path::Path::new(small.label()),
+        std::path::Path::new("small/target")
+    );
 
     // A worker must execute the original path even if the filesystem changes.
     fs::remove_dir_all(root.path().join("small/target"))?;

@@ -4,9 +4,9 @@ use crate::cleaners::{
     clean_dirs_with_mode, clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes,
     CleanCategory, CleanResult, CleanStatus, Cleaner,
 };
-use crate::DeleteMode;
 use crate::platform::windows_local_app_data;
 use crate::utils::command_exists;
+use crate::DeleteMode;
 
 /// Cleans NuGet package caches via `dotnet nuget locals all --clear` or `~/.nuget/packages`.
 pub struct NuGetCleaner {

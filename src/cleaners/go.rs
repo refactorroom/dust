@@ -48,7 +48,8 @@ impl Default for GoCleaner {
 }
 
 fn resolve_go_cache_dirs(home: &Path) -> Vec<PathBuf> {
-    let output = run_command_capture("go", &["env", "GOCACHE", "GOMODCACHE"]).unwrap_or_default();
+    let output = crate::query::query("go", &["env", "GOCACHE", "GOMODCACHE"], None, &false.into())
+        .unwrap_or_default();
     parse_go_env_paths(&output, home)
 }
 
