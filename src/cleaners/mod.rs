@@ -6,6 +6,7 @@ use crate::utils::{
 };
 use crate::{Caches, DeleteMode};
 
+mod docker;
 mod go;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux;
@@ -28,6 +29,8 @@ pub enum CleanCategory {
     Node,
     /// Python package manager caches.
     Python,
+    /// Docker build cache and dangling images.
+    Docker,
     /// OS-native developer caches.
     System,
     /// Project build artifacts.
@@ -41,6 +44,7 @@ impl fmt::Display for CleanCategory {
             CleanCategory::Rust => write!(f, "Rust"),
             CleanCategory::Node => write!(f, "Node"),
             CleanCategory::Python => write!(f, "Python"),
+            CleanCategory::Docker => write!(f, "Docker"),
             CleanCategory::System => {
                 #[cfg(target_os = "macos")]
                 {
@@ -117,6 +121,11 @@ pub fn build_cleaners(caches: Caches) -> Vec<Box<dyn Cleaner>> {
         cleaners.push(Box::new(python::PipCleaner::new()));
         cleaners.push(Box::new(python::UvCleaner::new()));
         cleaners.push(Box::new(python::PoetryCleaner::new()));
+    }
+    if caches.docker {
+        let (build_cache, dangling_images) = docker::build_docker_cleaners();
+        cleaners.push(Box::new(build_cache));
+        cleaners.push(Box::new(dangling_images));
     }
     if caches.system {
         #[cfg(target_os = "macos")]
@@ -280,6 +289,7 @@ mod tests {
         assert_eq!(CleanCategory::Rust.to_string(), "Rust");
         assert_eq!(CleanCategory::Node.to_string(), "Node");
         assert_eq!(CleanCategory::Python.to_string(), "Python");
+        assert_eq!(CleanCategory::Docker.to_string(), "Docker");
         #[cfg(target_os = "macos")]
         assert_eq!(CleanCategory::System.to_string(), "macOS");
         #[cfg(target_os = "linux")]
@@ -327,6 +337,15 @@ mod tests {
             .iter()
             .all(|c| c.category() == CleanCategory::Python));
 
+        let only_docker = build_cleaners(Caches {
+            docker: true,
+            ..Caches::default()
+        });
+        assert_eq!(only_docker.len(), 2);
+        assert!(only_docker
+            .iter()
+            .all(|c| c.category() == CleanCategory::Docker));
+
         #[cfg(target_os = "macos")]
         let expected_system_count = 3;
         #[cfg(target_os = "linux")]
@@ -346,7 +365,7 @@ mod tests {
             .all(|c| c.category() == CleanCategory::System));
 
         let all = build_cleaners(Caches::ALL);
-        assert_eq!(all.len(), 8 + expected_system_count);
+        assert_eq!(all.len(), 10 + expected_system_count);
         assert_eq!(all[0].category(), CleanCategory::Go);
         assert_eq!(all[1].category(), CleanCategory::Rust);
         assert_eq!(all[2].category(), CleanCategory::Node);
@@ -355,7 +374,9 @@ mod tests {
         assert_eq!(all[5].category(), CleanCategory::Python);
         assert_eq!(all[6].category(), CleanCategory::Python);
         assert_eq!(all[7].category(), CleanCategory::Python);
-        assert!(all[8..]
+        assert_eq!(all[8].category(), CleanCategory::Docker);
+        assert_eq!(all[9].category(), CleanCategory::Docker);
+        assert!(all[10..]
             .iter()
             .all(|c| c.category() == CleanCategory::System));
     }

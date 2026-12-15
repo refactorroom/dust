@@ -43,6 +43,8 @@ pub struct Caches {
     pub node: bool,
     /// Python package manager caches (pip, uv, and Poetry).
     pub python: bool,
+    /// Docker build cache and dangling images.
+    pub docker: bool,
     /// OS-native developer caches (macOS, Linux, or Windows).
     pub system: bool,
 }
@@ -54,6 +56,7 @@ impl Caches {
         rust: true,
         node: true,
         python: true,
+        docker: true,
         system: true,
     };
 }
