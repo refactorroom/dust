@@ -38,5 +38,5 @@ app: cli
 	install -m 644 build/Dust.iconset/icon_256x256.png "$(APP)/Resources/mascot.png"
 	install -m 644 macos/Info.plist "$(APP)/Info.plist"
 	install -m 755 build/dust "$(APP)/MacOS/dust-cli"
-	MACOSX_DEPLOYMENT_TARGET=14.0 swiftc -parse-as-library -O macos/*.swift -o "$(APP)/MacOS/Dust"
+	swiftc -target $(shell uname -m)-apple-macosx14.0 -parse-as-library -O macos/*.swift -o "$(APP)/MacOS/Dust"
 	codesign --force --sign - build/Dust.app
