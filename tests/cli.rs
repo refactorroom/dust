@@ -248,7 +248,8 @@ path = "~/my-tool-cache"
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_dust"))
+    // --config with --projects only: respects exclude and does NOT implicitly include custom_caches
+    let projects_only = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .args([
@@ -262,11 +263,46 @@ path = "~/my-tool-cache"
         .unwrap();
 
     assert!(
-        output.status.success(),
+        projects_only.status.success(),
         "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+        String::from_utf8_lossy(&projects_only.stderr)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let projects_stdout = String::from_utf8_lossy(&projects_only.stdout);
+    assert!(
+        projects_stdout.contains("clean-proj"),
+        "stdout:\n{projects_stdout}"
+    );
+    assert!(
+        !projects_stdout.contains("keep-proj"),
+        "stdout:\n{projects_stdout}"
+    );
+    assert!(
+        !projects_stdout.contains("My Tool Cache"),
+        "custom_caches should not run without --all; stdout:\n{projects_stdout}"
+    );
+
+    // --config with --all and --projects: includes custom_caches and still respects exclude
+    let with_all = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("PATH", "")
+        .args([
+            "--config",
+            config_path.to_str().unwrap(),
+            "--all",
+            "--projects",
+            ws.to_str().unwrap(),
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        with_all.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&with_all.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&with_all.stdout);
     assert!(stdout.contains("My Tool Cache"), "stdout:\n{stdout}");
     assert!(stdout.contains("Custom"), "stdout:\n{stdout}");
     assert!(stdout.contains("clean-proj"), "stdout:\n{stdout}");

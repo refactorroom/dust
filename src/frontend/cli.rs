@@ -1,4 +1,6 @@
 use std::collections::HashSet;
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -143,23 +145,31 @@ impl Cli {
         Ok(DustConfig::default())
     }
 
-    /// Writes the starter `config.toml` template to the target path without overwriting an existing file.
+    /// Writes the starter `config.toml` template to the target path atomically without overwriting an existing file.
     pub fn init_config_file(&self) -> anyhow::Result<PathBuf> {
         let target = self.config_path().ok_or_else(|| {
             anyhow::anyhow!("could not determine default config directory; specify --config <PATH>")
         })?;
-        if target.symlink_metadata().is_ok() {
-            anyhow::bail!(
-                "config file already exists at `{}`; refusing to overwrite",
-                target.display()
-            );
-        }
         if let Some(parent) = target.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        std::fs::write(&target, dust::default_config_template())?;
+        let mut file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+        {
+            Ok(file) => file,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                anyhow::bail!(
+                    "config file already exists at `{}`; refusing to overwrite",
+                    target.display()
+                );
+            }
+            Err(err) => return Err(err.into()),
+        };
+        file.write_all(dust::default_config_template().as_bytes())?;
         Ok(target)
     }
 
@@ -261,7 +271,7 @@ pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
     let spinner = ui::create_spinner("Scanning caches and project artifacts...");
 
     let project_configs = cli.projects_configs(config, false);
-    let custom_caches = if cli.all || cli.config.is_some() {
+    let custom_caches = if cli.all {
         config.custom_caches.as_slice()
     } else {
         &[]
