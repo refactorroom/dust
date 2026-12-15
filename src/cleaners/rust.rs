@@ -68,6 +68,21 @@ impl Cleaner for RustCleaner {
         self.target_dirs().iter().any(|dir| dir.exists())
     }
 
+    fn parts(&self) -> Vec<super::CachePart<'_>> {
+        use super::CachePart;
+        let labels = [
+            "Crate archives",
+            "Unpacked sources",
+            "Git checkouts",
+            "Git repositories",
+        ];
+        labels
+            .into_iter()
+            .zip(self.target_dirs())
+            .map(|(label, dir)| CachePart::new(label, &dir, &self.allowed_root))
+            .collect()
+    }
+
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(&self.target_dirs())
     }

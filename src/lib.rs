@@ -172,6 +172,8 @@ impl Plan {
 pub enum DesktopAction {
     /// Preview all caches or the named subset.
     Preview,
+    /// Return separate rows for each component of grouped desktop caches.
+    PreviewDetails,
     /// Trash only the explicitly confirmed names.
     TrashConfirmed,
 }
@@ -182,6 +184,9 @@ pub enum SelectionError {
     /// Trash requires at least one explicitly named cache.
     #[error("Desktop cleanup requires confirmed cache names and Trash mode")]
     Empty,
+    /// A group and one of its components cannot be selected together.
+    #[error("Overlapping cache selection")]
+    Overlap,
     /// A requested name does not match the registry.
     #[error("Unknown cache")]
     Unknown,
@@ -199,21 +204,43 @@ pub fn desktop_caches(
         return Err(SelectionError::Empty);
     }
     let cleaners = cleaners::build_cleaners(Caches::ALL);
-    if names
-        .iter()
-        .any(|name| !cleaners.iter().any(|c| c.name() == name))
-    {
+    let selected = |name: &str| names.iter().any(|n| n == name);
+    let mut known = std::collections::HashSet::new();
+    for cleaner in &cleaners {
+        let name = cleaner.name();
+        known.insert(name.to_owned());
+        for part in cleaner.parts() {
+            let child = part.name(name);
+            if selected(name) && selected(&child) {
+                return Err(SelectionError::Overlap);
+            }
+            known.insert(child);
+        }
+    }
+    if names.iter().any(|name| !known.contains(name)) {
         return Err(SelectionError::Unknown);
     }
+
     let mut results = Vec::new();
     for cleaner in cleaners {
         let name = cleaner.name();
-        if !names.is_empty() && !names.iter().any(|n| n == name) {
+        let parts = cleaner.parts();
+        let expand = matches!(action, DesktopAction::PreviewDetails) && !parts.is_empty();
+        if expand || (!names.is_empty() && !selected(name)) {
+            for part in parts {
+                if names.is_empty() || selected(name) || selected(&part.name(name)) {
+                    let mode = match action {
+                        DesktopAction::TrashConfirmed => DeleteMode::Trash,
+                        _ => DeleteMode::DryRun,
+                    };
+                    results.push(part.run(cleaner.as_ref(), mode));
+                }
+            }
             continue;
         }
         let result = match (action, cleaner.detect()) {
-            (DesktopAction::Preview, false) => continue,
-            (DesktopAction::Preview, true) => CleanResult {
+            (DesktopAction::Preview | DesktopAction::PreviewDetails, false) => continue,
+            (DesktopAction::Preview | DesktopAction::PreviewDetails, true) => CleanResult {
                 target: name.to_owned(),
                 category: cleaner.category(),
                 bytes: cleaner.estimate_size(),

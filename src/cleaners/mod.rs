@@ -106,6 +106,72 @@ pub trait Cleaner: Send + Sync {
     fn detect(&self) -> bool;
     fn estimate_size(&self) -> u64;
     fn clean(&self, mode: DeleteMode) -> CleanResult;
+    fn parts(&self) -> Vec<CachePart<'_>> {
+        Vec::new()
+    }
+}
+
+// Parts partition a cleaner’s directories by immediate entry name. The desktop
+// can request a registered label, never supply a path or a filter.
+pub(crate) struct CachePart<'a> {
+    label: &'static str,
+    dir: PathBuf,
+    root: &'a Path,
+    include: fn(&std::ffi::OsStr) -> bool,
+}
+
+impl<'a> CachePart<'a> {
+    fn new(label: &'static str, dir: &Path, root: &'a Path) -> Self {
+        Self {
+            label,
+            dir: dir.to_owned(),
+            root,
+            include: |_| true,
+        }
+    }
+
+    fn matching(mut self, include: fn(&std::ffi::OsStr) -> bool) -> Self {
+        self.include = include;
+        self
+    }
+
+    pub(crate) fn name(&self, parent: &str) -> String {
+        format!("{parent} / {}", self.label)
+    }
+
+    pub(crate) fn run(&self, cleaner: &dyn Cleaner, mode: DeleteMode) -> CleanResult {
+        let mut result = CleanResult {
+            target: self.name(cleaner.name()),
+            category: cleaner.category(),
+            bytes: 0,
+            status: CleanStatus::DryRun,
+        };
+        if !self.dir.exists() {
+            if mode != DeleteMode::DryRun {
+                result.status = CleanStatus::Skipped("Cache unavailable".into());
+            }
+            return result;
+        }
+        if mode == DeleteMode::DryRun {
+            result.bytes = walkdir::WalkDir::new(&self.dir)
+                .into_iter()
+                .filter_entry(|e| e.depth() != 1 || (self.include)(e.file_name()))
+                .flatten()
+                .filter(|e| e.file_type().is_file())
+                .filter_map(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .sum();
+            return result;
+        }
+        match crate::utils::safe_clean_matching_contents(&self.dir, mode, self.root, self.include) {
+            Ok(bytes) => {
+                result.bytes = bytes;
+                result.status = CleanStatus::Freed;
+            }
+            Err(err) => result.status = CleanStatus::Error(err.to_string()),
+        }
+        result
+    }
 }
 
 /// Builds the selected set of registered cleaners by category.
@@ -294,6 +360,51 @@ pub(crate) fn clean_with_command_or_trash(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_parts_partition_cache_contents() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let verify = |cleaner: &dyn Cleaner, dir: &Path, folders: &[&str]| {
+            for (i, folder) in folders.iter().enumerate() {
+                let path = dir.join(folder);
+                std::fs::create_dir_all(&path).unwrap();
+                std::fs::write(path.join("data"), vec![0u8; i + 1]).unwrap();
+            }
+            let parts = cleaner.parts();
+            assert_eq!(parts.len(), folders.len());
+            for (i, part) in parts.iter().enumerate() {
+                let preview = part.run(cleaner, DeleteMode::DryRun);
+                assert_eq!(preview.bytes, i as u64 + 1);
+                let removed = part.run(cleaner, DeleteMode::Permanent);
+                assert_eq!(removed.status, CleanStatus::Freed);
+                assert_eq!(removed.bytes, preview.bytes);
+                assert!(!dir.join(folders[i]).join("data").exists());
+            }
+            assert_eq!(cleaner.estimate_size(), 0);
+        };
+        let cargo = root.join("cargo");
+        verify(
+            &rust::RustCleaner::with_cargo_home(cargo.clone(), root.into()),
+            &cargo,
+            &["registry/cache", "registry/src", "git/checkouts", "git/db"],
+        );
+        let npm = root.join("npm");
+        verify(
+            &node::NpmCleaner::with_config(true, Some(npm.clone()), root.into()),
+            &npm,
+            &["_cacache", "_npx", "_logs", "other"],
+        );
+        #[cfg(target_os = "macos")]
+        {
+            let derived = root.join("DerivedData");
+            verify(
+                &macos::XcodeDerivedDataCleaner::with_path(derived.clone(), root.into()),
+                &derived,
+                &["ModuleCache.noindex", "SDKStatCaches.noindex", "Project"],
+            );
+        }
+    }
 
     #[test]
     fn category_display_formats_expected_labels() {

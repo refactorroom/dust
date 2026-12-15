@@ -168,6 +168,21 @@ impl Cleaner for NpmCleaner {
         self.0.available
     }
 
+    fn parts(&self) -> Vec<super::CachePart<'_>> {
+        use super::CachePart;
+        let Some(dir) = &self.0.cache_dir else {
+            return vec![];
+        };
+        let root = &self.0.allowed_root;
+        vec![
+            CachePart::new("Package downloads", dir, root).matching(|n| n == "_cacache"),
+            CachePart::new("npx packages", dir, root).matching(|n| n == "_npx"),
+            CachePart::new("Logs", dir, root).matching(|n| n == "_logs"),
+            CachePart::new("Other npm files", dir, root)
+                .matching(|n| n != "_cacache" && n != "_npx" && n != "_logs"),
+        ]
+    }
+
     fn estimate_size(&self) -> u64 {
         self.0.estimate_size()
     }

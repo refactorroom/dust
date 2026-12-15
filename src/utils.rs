@@ -325,6 +325,15 @@ pub fn safe_clean_dir_contents_within(
     mode: DeleteMode,
     allowed_root: &Path,
 ) -> Result<u64, DustError> {
+    safe_clean_matching_contents(dir, mode, allowed_root, |_| true)
+}
+
+pub(crate) fn safe_clean_matching_contents(
+    dir: &Path,
+    mode: DeleteMode,
+    allowed_root: &Path,
+    include: impl Fn(&std::ffi::OsStr) -> bool,
+) -> Result<u64, DustError> {
     let canon_dir = is_safe_to_delete_within(dir, allowed_root)?;
     let mut total_freed = 0u64;
     let mut first_err: Option<DustError> = None;
@@ -340,6 +349,9 @@ pub fn safe_clean_dir_contents_within(
             }
         };
 
+        if !include(&entry.file_name()) {
+            continue;
+        }
         match safe_delete_path_within(&entry.path(), mode, allowed_root) {
             Ok(freed) => {
                 total_freed += freed;

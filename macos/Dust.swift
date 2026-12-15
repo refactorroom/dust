@@ -20,7 +20,7 @@ extension Cache {
     var style: (symbol: String, detail: String, color: Color) {
         switch name {
         case "Rust Cargo Cache": return ("shippingbox", "Registry packages and Git sources", Color(red: 0.86, green: 0.39, blue: 0.19))
-        case "Go Cache": return ("chevron.left.forwardslash.chevron.right", "Build files and modules", .cyan)
+        case "Go Cache": return ("chevron.left.forwardslash.chevron.right", "Modules, builds, tests and fuzzing", .cyan)
         case "npm Cache": return ("square.stack.3d.up", "Downloaded Node packages", .red)
         case "pnpm Store": return ("square.grid.2x2", "Shared package files", .orange)
         case "Yarn Cache": return ("archivebox", "Downloaded JavaScript packages", .blue)
@@ -46,6 +46,7 @@ struct Dashboard: View {
     @LocalState private var failure: String?
     @LocalState private var scan = 0
     @LocalState private var hop = 0
+    @LocalState private var expanded: Set<String> = []
     @LocalState private var hovered: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -65,7 +66,7 @@ struct Dashboard: View {
                 }
                 message = "Moved \(size(results.total)) to Trash"
             }
-            let items = try await cleaner.run().filter { $0.bytes > 0 }.sorted { $0.bytes > $1.bytes }
+            let items = try await cleaner.run().grouped
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) {
                 caches = items
                 scan += 1
@@ -185,6 +186,58 @@ struct Dashboard: View {
 
     private func row(_ cache: Cache) -> some View {
         let style = cache.style
+        return VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                if cache.parts.isEmpty {
+                    summary(cache)
+                } else {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                            if !expanded.insert(cache.id).inserted { expanded.remove(cache.id) }
+                        }
+                    } label: {
+                        summary(cache).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue(expanded.contains(cache.id) ? "Expanded" : "Collapsed")
+                }
+                cleanButton(cache)
+            }
+            .frame(height: 59).padding(.horizontal, 3)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.13)) {
+                    hovered = inside ? cache.id : nil
+                }
+            }
+            if expanded.contains(cache.id) {
+                VStack(spacing: 0) {
+                    ForEach(cache.parts) { part in
+                        HStack(spacing: 14) {
+                            Text(part.title)
+                            Spacer()
+                            Text(size(part.bytes)).monospacedDigit().foregroundStyle(muted)
+                            cleanButton(part)
+                        }
+                        .frame(height: 38)
+                    }
+                }
+                .padding(.leading, 16).padding(.trailing, 3).padding(.vertical, 4)
+                .background(style.color.opacity(0.055), in: RoundedRectangle(cornerRadius: 9))
+                .padding(.leading, 54).padding(.bottom, 8)
+            }
+        }
+    }
+
+    private func cleanButton(_ cache: Cache) -> some View {
+        Button("Clean") { pending = [cache] }
+            .accessibilityLabel("Clean \(cache.name)").controlSize(.large)
+            .tint(hovered == cache.id ? ocean : nil)
+            .disabled(busy || cache.bytes == 0)
+    }
+
+    private func summary(_ cache: Cache) -> some View {
+        let style = cache.style
         return HStack(spacing: 14) {
             Image(systemName: style.symbol).font(.system(size: 17, weight: .medium))
                 .foregroundStyle(style.color).frame(width: 38, height: 38)
@@ -194,17 +247,12 @@ struct Dashboard: View {
                 Text(cache.name).font(.system(size: 14, weight: .semibold))
                 Text(style.detail).foregroundStyle(muted).font(.callout)
             }
+            if !cache.parts.isEmpty {
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(muted)
+                    .rotationEffect(.degrees(expanded.contains(cache.id) ? 90 : 0))
+            }
             Spacer()
             Text(size(cache.bytes)).monospacedDigit().fontWeight(.medium)
-            Button("Clean") { pending = [cache] }
-                .accessibilityLabel("Clean \(cache.name)").controlSize(.large)
-                .tint(hovered == cache.id ? ocean : nil)
-                .disabled(busy)
-        }.frame(maxWidth: .infinity).frame(height: 59).padding(.horizontal, 3).contentShape(Rectangle())
-            .onHover { inside in
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.13)) {
-                    hovered = inside ? cache.id : nil
-                }
-            }
+        }
     }
 }

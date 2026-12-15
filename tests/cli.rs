@@ -130,6 +130,20 @@ fn desktop_filters_by_name_and_rejects_unconfirmed_changes() {
     assert!(output.contains("Rust Cargo Cache\t6\t"));
     #[cfg(target_os = "macos")]
     assert!(output.contains("CocoaPods Cache"));
+    let details = run(&["--dry-run", "--details"]);
+    let rows = String::from_utf8(details.stdout).unwrap();
+    assert!(rows.contains("Rust Cargo Cache / Crate archives\t6\t"));
+    assert!(!rows.contains("Rust Cargo Cache\t"));
+    let overlap = run(&[
+        "--trash",
+        "--yes",
+        "--cache",
+        "Rust Cargo Cache",
+        "--cache",
+        "Rust Cargo Cache / Crate archives",
+    ]);
+    assert!(!overlap.status.success());
+    assert!(String::from_utf8_lossy(&overlap.stderr).contains("Overlapping cache"));
     let one = run(&["--dry-run", "--cache", "Rust Cargo Cache"]);
     assert_eq!(one.stdout, b"Rust Cargo Cache\t6\t\n");
     assert!(!run(&["--trash", "--yes"]).status.success());

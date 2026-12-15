@@ -87,6 +87,23 @@ impl Cleaner for GoCleaner {
         self.go_available
     }
 
+    fn parts(&self) -> Vec<super::CachePart<'_>> {
+        use super::CachePart;
+        let [build, modules] = self.cache_dirs.as_slice() else {
+            return vec![];
+        };
+        // A custom nested cache cannot safely be cleaned independently.
+        if build.starts_with(modules) || modules.starts_with(build) {
+            return vec![];
+        }
+        vec![
+            CachePart::new("Module cache", modules, &self.allowed_root),
+            CachePart::new("Build and test cache", build, &self.allowed_root)
+                .matching(|n| n != "fuzz"),
+            CachePart::new("Fuzz cache", build, &self.allowed_root).matching(|n| n == "fuzz"),
+        ]
+    }
+
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(&self.cache_dirs)
     }
@@ -142,6 +159,38 @@ impl Cleaner for GoCleaner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_parts_preserve_unselected_go_caches() {
+        let home = tempfile::tempdir().unwrap();
+        let build = home.path().join("build");
+        let modules = home.path().join("mod");
+        let fuzz = build.join("fuzz");
+        std::fs::create_dir_all(&fuzz).unwrap();
+        std::fs::create_dir_all(&modules).unwrap();
+        std::fs::write(build.join("object"), b"123").unwrap();
+        std::fs::write(fuzz.join("corpus"), b"12345").unwrap();
+        std::fs::write(modules.join("package"), b"1234567").unwrap();
+        let cleaner = GoCleaner::with_paths(
+            true,
+            vec![build.clone(), modules.clone()],
+            home.path().into(),
+        );
+        let parts = cleaner.parts();
+        let sizes: Vec<_> = parts
+            .iter()
+            .map(|p| p.run(&cleaner, DeleteMode::DryRun).bytes)
+            .collect();
+        assert_eq!(sizes, [7, 3, 5]);
+        assert_eq!(sizes.iter().sum::<u64>(), cleaner.estimate_size());
+        for (index, remaining) in [(1, 12), (2, 7), (0, 0)] {
+            let result = parts[index].run(&cleaner, DeleteMode::Permanent);
+            assert_eq!(result.status, CleanStatus::Freed);
+            assert_eq!(result.bytes, sizes[index]);
+            assert_eq!(cleaner.estimate_size(), remaining);
+        }
+        assert!(build.exists() && modules.exists());
+    }
 
     #[test]
     fn go_cleaner_skips_when_not_installed_and_dry_run_never_deletes() {

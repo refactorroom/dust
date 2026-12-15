@@ -4,6 +4,8 @@ struct Cache: Identifiable, Sendable {
     let name: String
     let bytes: Int64
     let error: String
+    var parts: [Cache] = []
+    var title: String { name.components(separatedBy: " / ").last ?? name }
     var id: String { name }
 
     static func read(_ data: Data) throws -> [Cache] {
@@ -18,6 +20,24 @@ struct Cache: Identifiable, Sendable {
 }
 
 extension Array where Element == Cache {
+    var grouped: [Cache] {
+        let groups = Dictionary(grouping: self) { cache in
+            cache.name.components(separatedBy: " / ")[0]
+        }
+        var caches = [Cache]()
+        for (name, rows) in groups {
+            let bytes = rows.total
+            guard bytes > 0 else { continue }
+            if rows.count == 1 && rows[0].name == name {
+                caches.append(rows[0])
+            } else {
+                let parts = rows.sorted { $0.bytes > $1.bytes }
+                caches.append(Cache(name: name, bytes: bytes, error: "", parts: parts))
+            }
+        }
+        return caches.sorted { $0.bytes > $1.bytes }
+    }
+
     var total: Int64 { reduce(0) { $0 + $1.bytes } }
 }
 
@@ -31,7 +51,7 @@ actor Cleaner {
         guard let executable = Bundle.main.executableURL else { throw CocoaError(.fileNoSuchFile) }
         let task = Process()
         task.executableURL = executable.deletingLastPathComponent().appendingPathComponent("dust-cli")
-        task.arguments = ["--desktop"] + (selection.isEmpty ? ["--dry-run"] :
+        task.arguments = ["--desktop"] + (selection.isEmpty ? ["--dry-run", "--details"] :
             ["--trash", "--yes"] + selection.flatMap { ["--cache", $0.name] })
         var env = ProcessInfo.processInfo.environment
         // Finder launches do not inherit the interactive shell's PATH.

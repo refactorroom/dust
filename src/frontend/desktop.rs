@@ -4,7 +4,9 @@ use crate::cli::Cli;
 use dust::{desktop_caches, CleanStatus, DesktopAction};
 
 pub(crate) fn run(cli: &Cli) -> anyhow::Result<()> {
-    let action = if cli.dry_run {
+    let action = if cli.dry_run && cli.details {
+        DesktopAction::PreviewDetails
+    } else if cli.dry_run {
         DesktopAction::Preview
     } else if cli.trash && cli.yes {
         DesktopAction::TrashConfirmed

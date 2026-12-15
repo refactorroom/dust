@@ -73,6 +73,17 @@ impl Cleaner for XcodeDerivedDataCleaner {
         self.path.exists()
     }
 
+    fn parts(&self) -> Vec<super::CachePart<'_>> {
+        use super::CachePart;
+        let part = |label| CachePart::new(label, &self.path, &self.allowed_root);
+        vec![
+            part("Module cache").matching(|n| n == "ModuleCache.noindex"),
+            part("SDK stat caches").matching(|n| n == "SDKStatCaches.noindex"),
+            part("Other derived data")
+                .matching(|n| n != "ModuleCache.noindex" && n != "SDKStatCaches.noindex"),
+        ]
+    }
+
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(std::slice::from_ref(&self.path))
     }

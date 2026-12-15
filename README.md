@@ -60,6 +60,8 @@ Dust scans global developer caches when it opens. Hover over a row to see its sh
 
 Use **Rescan** (`⌘R`) to refresh the list. The bunny hops when the scan finishes. Turn on Reduce Motion in macOS Accessibility settings to skip the animations.
 
+Click a row with a chevron to see individual sizes and Clean buttons. Go separates modules, build and test results, and fuzz data. Cargo, npm, and Xcode DerivedData also have separate cleanup options. The main row’s Clean button still cleans the whole group.
+
 The desktop app uses Trash for every cleanup. For local project folders, dry runs, and scripts, use the terminal tools below. The previews use sample data.
 
 ### Rust CLI and TUI on all platforms

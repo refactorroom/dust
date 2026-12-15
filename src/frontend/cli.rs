@@ -25,6 +25,9 @@ pub struct Cli {
     #[arg(long, hide = true, requires = "desktop")]
     pub cache: Vec<String>,
 
+    #[arg(long, hide = true, requires_all = ["desktop", "dry_run"])]
+    pub details: bool,
+
     /// Select Go, Rust, Node and (on macOS) macOS caches
     #[arg(long)]
     pub all: bool,
