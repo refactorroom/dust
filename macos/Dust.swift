@@ -1,0 +1,210 @@
+import SwiftUI
+
+@main
+struct DustApp: App {
+    var body: some Scene {
+        Window("Dust", id: "dashboard") {
+            Dashboard().preferredColorScheme(.light)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 650, height: 670)
+        .windowResizability(.contentMinSize)
+    }
+}
+
+private let ink = Color(red: 0.04, green: 0.14, blue: 0.26)
+private let ocean = Color(red: 0.01, green: 0.39, blue: 0.76)
+private let muted = Color(red: 0.29, green: 0.38, blue: 0.47)
+
+extension Cache {
+    var style: (symbol: String, detail: String, color: Color) {
+        switch name {
+        case "Rust Cargo Cache": return ("shippingbox", "Registry packages and Git sources", Color(red: 0.86, green: 0.39, blue: 0.19))
+        case "Go Cache": return ("chevron.left.forwardslash.chevron.right", "Build files and modules", .cyan)
+        case "npm Cache": return ("square.stack.3d.up", "Downloaded Node packages", .red)
+        case "pnpm Store": return ("square.grid.2x2", "Shared package files", .orange)
+        case "Yarn Cache": return ("archivebox", "Downloaded JavaScript packages", .blue)
+        case "Xcode DerivedData": return ("hammer", "Build products and indexes", ocean)
+        case "Homebrew Cache": return ("arrow.down.to.line", "Downloaded formulas and bottles", Color(red: 0.77, green: 0.55, blue: 0.12))
+        default: return ("cube", "Downloaded iOS dependencies", Color(red: 0.02, green: 0.62, blue: 0.65))
+        }
+    }
+}
+
+// Use the property wrapper on SDKs where the State macro requires full Xcode.
+private typealias LocalState<Value> = State<Value>
+
+struct Dashboard: View {
+    private static let mascot = Bundle.main.url(forResource: "mascot", withExtension: "png")
+        .flatMap { NSImage(contentsOf: $0) } ?? NSApp.applicationIconImage!
+
+    @LocalState private var cleaner = Cleaner()
+    @LocalState private var caches: [Cache] = []
+    @LocalState private var pending: [Cache] = []
+    @LocalState private var busy = true
+    @LocalState private var status = "Scanning caches…"
+    @LocalState private var failure: String?
+    @LocalState private var scan = 0
+    @LocalState private var hop = 0
+    @LocalState private var hovered: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @MainActor
+    private func refresh(_ selection: [Cache] = []) async {
+        hovered = nil
+        busy = true
+        defer { busy = false }
+        status = selection.isEmpty ? "Scanning caches…" : "Moving files to Trash…"
+        do {
+            var message = ""
+            if !selection.isEmpty {
+                let results = try await cleaner.run(selection)
+                let errors = results.filter { !$0.error.isEmpty }
+                if !errors.isEmpty {
+                    failure = errors.map { "\($0.name) — \($0.error)" }.joined(separator: "\n")
+                }
+                message = "Moved \(size(results.total)) to Trash"
+            }
+            let items = try await cleaner.run().filter { $0.bytes > 0 }.sorted { $0.bytes > $1.bytes }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) {
+                caches = items
+                scan += 1
+                hop += 1
+            }
+            status = message.isEmpty ? "Scanned " + Date.now.formatted(date: .omitted, time: .shortened) : message
+        } catch {
+            failure = error.localizedDescription
+            caches = []
+            status = "Scan unavailable"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "wind").foregroundStyle(ocean)
+                    .symbolEffect(.bounce, value: reduceMotion ? 0 : scan)
+                Text("dust").font(.system(size: 22, weight: .bold, design: .rounded))
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                Text(status).font(.callout).foregroundStyle(muted)
+                Button { Task { await refresh() } } label: {
+                    Label("Rescan", systemImage: "arrow.clockwise")
+                }.keyboardShortcut("r").disabled(busy)
+            }.font(.title2).padding(.top, 6)
+
+            HStack(spacing: 21) {
+                Mascot(image: Self.mascot, trigger: hop)
+                    .onHover { if $0 { hop += 1 } }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Cache size").foregroundStyle(muted).fontWeight(.medium)
+                    Text(busy && caches.isEmpty ? "—" : size(caches.total))
+                        .font(.system(size: 36, weight: .semibold, design: .rounded))
+                        .lineLimit(1).minimumScaleFactor(0.65)
+                        .contentTransition(reduceMotion ? .identity : .numericText(value: Double(caches.total)))
+                }
+                Spacer()
+                Button { pending = caches } label: {
+                    Label("Clean All", systemImage: "trash").fontWeight(.semibold)
+                        .padding(.horizontal, 9).padding(.vertical, 4)
+                }.buttonStyle(.borderedProminent).tint(ocean).controlSize(.large)
+                    .disabled(busy || caches.isEmpty)
+            }.padding(.vertical, 13)
+            chart.padding(.bottom, 20)
+
+            HStack {
+                Text("Developer caches").font(.headline)
+                Spacer()
+                Text("Largest first").foregroundStyle(muted).font(.callout)
+            }.padding(.bottom, 10)
+            Divider()
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(Array(caches.enumerated()), id: \.element.id) { index, cache in
+                        row(cache)
+                            .keyframeAnimator(initialValue: 1.0, trigger: reduceMotion ? 0 : scan) { view, value in
+                                view.opacity(value).offset(y: (1 - value) * 12)
+                            } keyframes: { _ in
+                                MoveKeyframe(0.0)
+                                LinearKeyframe(0.0, duration: Double(index) * 0.065)
+                                CubicKeyframe(1.0, duration: 0.35)
+                            }
+                            .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 14))
+                                .animation(.easeOut(duration: 0.38).delay(Double(index) * 0.075)))
+                        Divider().padding(.leading, 54)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }.scrollBounceBehavior(.basedOnSize).overlay {
+                if caches.isEmpty && !busy {
+                    ContentUnavailableView(status == "Scan unavailable" ? "Try scanning again" : "No caches found",
+                                           systemImage: "tray")
+                }
+            }
+            Divider()
+            Label("Files move to Trash. Empty Trash to free disk space.", systemImage: "trash")
+                .foregroundStyle(muted).font(.callout).padding(.vertical, 12)
+        }
+        .padding(.horizontal, 28).frame(minWidth: 550, minHeight: 450)
+        .foregroundStyle(ink).background(Color(red: 0.965, green: 0.982, blue: 1))
+        .task { await refresh() }
+        .alert("Move \(size(pending.total)) to Trash?", isPresented: Binding(
+            get: { !pending.isEmpty }, set: { if !$0 { pending = [] } }
+        ), presenting: pending) { items in
+            Button("Cancel", role: .cancel) {}
+            Button("Move to Trash", role: .destructive) { Task { await refresh(items) } }
+        } message: { items in
+            Text(items.map(\.name).joined(separator: ", ") + ". Your tools may need to rebuild or download these files again.")
+        }
+        .alert("Dust couldn’t finish", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(failure ?? "") }
+    }
+
+    private var chart: some View {
+        GeometryReader { bounds in
+            HStack(spacing: 0) {
+                ForEach(caches) { item in
+                    let share = Double(item.bytes) / Double(caches.total)
+                    Rectangle().fill(item.style.color)
+                        .frame(width: bounds.size.width * share)
+                        .opacity(hovered == nil || hovered == item.id ? 1 : 0.35)
+                        .help(item.name + " · " + size(item.bytes))
+                }
+            }
+        }
+        .frame(height: 8).background(ink.opacity(0.07)).clipShape(Capsule())
+        .keyframeAnimator(initialValue: 1.0, trigger: reduceMotion ? 0 : scan) { view, fraction in
+            view.mask(alignment: .leading) { Rectangle().scaleEffect(x: fraction, anchor: .leading) }
+        } keyframes: { _ in
+            MoveKeyframe(0.0)
+            CubicKeyframe(1.0, duration: 0.85)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func row(_ cache: Cache) -> some View {
+        let style = cache.style
+        return HStack(spacing: 14) {
+            Image(systemName: style.symbol).font(.system(size: 17, weight: .medium))
+                .foregroundStyle(style.color).frame(width: 38, height: 38)
+                .background(style.color.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
+                .scaleEffect(hovered == cache.id && !reduceMotion ? 1.1 : 1)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(cache.name).font(.system(size: 14, weight: .semibold))
+                Text(style.detail).foregroundStyle(muted).font(.callout)
+            }
+            Spacer()
+            Text(size(cache.bytes)).monospacedDigit().fontWeight(.medium)
+            Button("Clean") { pending = [cache] }
+                .accessibilityLabel("Clean \(cache.name)").controlSize(.large)
+                .tint(hovered == cache.id ? ocean : nil)
+                .disabled(busy)
+        }.frame(maxWidth: .infinity).frame(height: 59).padding(.horizontal, 3).contentShape(Rectangle())
+            .onHover { inside in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.13)) {
+                    hovered = inside ? cache.id : nil
+                }
+            }
+    }
+}

@@ -18,6 +18,13 @@ pub enum DeleteMode {
     about = "A macOS CLI & TUI cache cleaner for developer and system caches"
 )]
 pub struct Cli {
+    /// Private protocol for the bundled macOS app.
+    #[arg(long, hide = true)]
+    pub desktop: bool,
+
+    #[arg(long, hide = true, requires = "desktop")]
+    pub cache: Vec<String>,
+
     /// Clean all supported developer and system caches
     #[arg(long)]
     pub all: bool,

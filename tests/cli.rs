@@ -89,3 +89,40 @@ fn cli_projects_declined_confirmation_preserves_artifacts() {
     assert!(stdout.contains("Aborted"), "stdout:\n{stdout}");
     assert!(proj.join("target/blob").exists());
 }
+
+#[test]
+fn desktop_filters_by_name_and_rejects_unconfirmed_changes() {
+    let home = tempfile::tempdir().unwrap();
+    let cargo = home.path().join(".cargo");
+    let cache = cargo.join("registry/cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("example"), b"sample").unwrap();
+    std::fs::create_dir_all(home.path().join("Library/Caches/CocoaPods")).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dust"))
+            .env("HOME", home.path())
+            .env("CARGO_HOME", &cargo)
+            .env("PATH", "")
+            .arg("--desktop")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let all = run(&["--dry-run"]);
+    let output = String::from_utf8(all.stdout).unwrap();
+    assert!(output.contains("Rust Cargo Cache\t6\t"));
+    assert!(output.contains("CocoaPods Cache"));
+    let one = run(&["--dry-run", "--cache", "Rust Cargo Cache"]);
+    assert_eq!(one.stdout, b"Rust Cargo Cache\t6\t\n");
+    assert!(!run(&["--trash", "--yes"]).status.success());
+    assert!(!run(&["--cache", "Rust Cargo Cache", "--trash"])
+        .status
+        .success());
+    assert!(!run(&["--cache", "Rust Cargo Cache", "--yes"])
+        .status
+        .success());
+    assert!(!run(&["--cache", "Unknown", "--trash", "--yes"])
+        .status
+        .success());
+    assert!(cache.join("example").exists());
+}

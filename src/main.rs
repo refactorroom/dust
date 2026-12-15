@@ -16,6 +16,10 @@ use crate::scanner::{scan_projects, ProjectArtifact, ScanConfig};
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
+    if cli.desktop {
+        return run_desktop(&cli);
+    }
+
     if cli.should_launch_tui() {
         return tui::run_tui(&cli);
     }
@@ -97,5 +101,47 @@ fn run_cli(cli: &Cli) -> anyhow::Result<()> {
         ui::format_footer(total_bytes, start.elapsed(), mode == DeleteMode::DryRun)
     );
 
+    Ok(())
+}
+
+/// The GUI reads tab-separated name, bytes and error fields. Only explicitly
+/// confirmed names may be moved to Trash. There is no permanent delete mode.
+fn run_desktop(cli: &Cli) -> anyhow::Result<()> {
+    let scan = cli.dry_run;
+    anyhow::ensure!(
+        scan || (cli.trash && cli.yes && !cli.cache.is_empty()),
+        "Desktop cleanup requires confirmed cache names and Trash mode"
+    );
+    let cleaners = cleaners::all_cleaners();
+    for name in &cli.cache {
+        anyhow::ensure!(cleaners.iter().any(|c| c.name() == name), "Unknown cache");
+    }
+    for cleaner in cleaners {
+        let name = cleaner.name();
+        if !cli.cache.is_empty() && !cli.cache.iter().any(|n| n == name) {
+            continue;
+        }
+        if !cleaner.detect() {
+            if !scan {
+                println!("{name}\t0\tCache unavailable");
+            }
+            continue;
+        }
+        if scan {
+            println!("{name}\t{}\t", cleaner.estimate_size());
+        } else {
+            let result = cleaner.clean(DeleteMode::Trash);
+            let error = match result.status {
+                CleanStatus::Freed => String::new(),
+                CleanStatus::Error(e) | CleanStatus::Skipped(e) => e,
+                CleanStatus::DryRun => anyhow::bail!("Unexpected preview"),
+            };
+            println!(
+                "{name}\t{}\t{}",
+                result.bytes,
+                error.replace(['\r', '\n', '\t'], " ")
+            );
+        }
+    }
     Ok(())
 }
