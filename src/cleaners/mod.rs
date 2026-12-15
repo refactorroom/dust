@@ -8,6 +8,7 @@ use crate::{Caches, DeleteMode};
 
 mod docker;
 mod go;
+mod jvm;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod linux;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -31,6 +32,8 @@ pub enum CleanCategory {
     Python,
     /// Docker build cache and dangling images.
     Docker,
+    /// JVM and mobile package caches.
+    Jvm,
     /// OS-native developer caches.
     System,
     /// Project build artifacts.
@@ -45,6 +48,7 @@ impl fmt::Display for CleanCategory {
             CleanCategory::Node => write!(f, "Node"),
             CleanCategory::Python => write!(f, "Python"),
             CleanCategory::Docker => write!(f, "Docker"),
+            CleanCategory::Jvm => write!(f, "JVM"),
             CleanCategory::System => {
                 #[cfg(target_os = "macos")]
                 {
@@ -116,6 +120,8 @@ pub fn build_cleaners(caches: Caches) -> Vec<Box<dyn Cleaner>> {
         cleaners.push(Box::new(node::NpmCleaner::new()));
         cleaners.push(Box::new(node::PnpmCleaner::new()));
         cleaners.push(Box::new(node::YarnCleaner::new()));
+        cleaners.push(Box::new(node::BunCleaner::new()));
+        cleaners.push(Box::new(node::DenoCleaner::new()));
     }
     if caches.python {
         cleaners.push(Box::new(python::PipCleaner::new()));
@@ -126,6 +132,11 @@ pub fn build_cleaners(caches: Caches) -> Vec<Box<dyn Cleaner>> {
         let (build_cache, dangling_images) = docker::build_docker_cleaners();
         cleaners.push(Box::new(build_cache));
         cleaners.push(Box::new(dangling_images));
+    }
+    if caches.jvm {
+        cleaners.push(Box::new(jvm::GradleCleaner::new()));
+        cleaners.push(Box::new(jvm::MavenCleaner::new()));
+        cleaners.push(Box::new(jvm::FlutterPubCacheCleaner::new()));
     }
     if caches.system {
         #[cfg(target_os = "macos")]
@@ -290,6 +301,7 @@ mod tests {
         assert_eq!(CleanCategory::Node.to_string(), "Node");
         assert_eq!(CleanCategory::Python.to_string(), "Python");
         assert_eq!(CleanCategory::Docker.to_string(), "Docker");
+        assert_eq!(CleanCategory::Jvm.to_string(), "JVM");
         #[cfg(target_os = "macos")]
         assert_eq!(CleanCategory::System.to_string(), "macOS");
         #[cfg(target_os = "linux")]
@@ -323,7 +335,7 @@ mod tests {
             node: true,
             ..Caches::default()
         });
-        assert_eq!(only_node.len(), 3);
+        assert_eq!(only_node.len(), 5);
         assert!(only_node
             .iter()
             .all(|c| c.category() == CleanCategory::Node));
@@ -346,6 +358,13 @@ mod tests {
             .iter()
             .all(|c| c.category() == CleanCategory::Docker));
 
+        let only_jvm = build_cleaners(Caches {
+            jvm: true,
+            ..Caches::default()
+        });
+        assert_eq!(only_jvm.len(), 3);
+        assert!(only_jvm.iter().all(|c| c.category() == CleanCategory::Jvm));
+
         #[cfg(target_os = "macos")]
         let expected_system_count = 3;
         #[cfg(target_os = "linux")]
@@ -365,18 +384,23 @@ mod tests {
             .all(|c| c.category() == CleanCategory::System));
 
         let all = build_cleaners(Caches::ALL);
-        assert_eq!(all.len(), 10 + expected_system_count);
+        assert_eq!(all.len(), 15 + expected_system_count);
         assert_eq!(all[0].category(), CleanCategory::Go);
         assert_eq!(all[1].category(), CleanCategory::Rust);
         assert_eq!(all[2].category(), CleanCategory::Node);
         assert_eq!(all[3].category(), CleanCategory::Node);
         assert_eq!(all[4].category(), CleanCategory::Node);
-        assert_eq!(all[5].category(), CleanCategory::Python);
-        assert_eq!(all[6].category(), CleanCategory::Python);
+        assert_eq!(all[5].category(), CleanCategory::Node);
+        assert_eq!(all[6].category(), CleanCategory::Node);
         assert_eq!(all[7].category(), CleanCategory::Python);
-        assert_eq!(all[8].category(), CleanCategory::Docker);
-        assert_eq!(all[9].category(), CleanCategory::Docker);
-        assert!(all[10..]
+        assert_eq!(all[8].category(), CleanCategory::Python);
+        assert_eq!(all[9].category(), CleanCategory::Python);
+        assert_eq!(all[10].category(), CleanCategory::Docker);
+        assert_eq!(all[11].category(), CleanCategory::Docker);
+        assert_eq!(all[12].category(), CleanCategory::Jvm);
+        assert_eq!(all[13].category(), CleanCategory::Jvm);
+        assert_eq!(all[14].category(), CleanCategory::Jvm);
+        assert!(all[15..]
             .iter()
             .all(|c| c.category() == CleanCategory::System));
     }

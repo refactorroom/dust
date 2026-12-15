@@ -45,6 +45,8 @@ pub struct Caches {
     pub python: bool,
     /// Docker build cache and dangling images.
     pub docker: bool,
+    /// JVM and mobile package caches (Gradle, Maven, and Flutter pub-cache).
+    pub jvm: bool,
     /// OS-native developer caches (macOS, Linux, or Windows).
     pub system: bool,
 }
@@ -57,6 +59,7 @@ impl Caches {
         node: true,
         python: true,
         docker: true,
+        jvm: true,
         system: true,
     };
 }

@@ -34,7 +34,7 @@ pub struct Cli {
     #[arg(long)]
     pub rust: bool,
 
-    /// Clean global Node.js package manager caches (npm, pnpm, and yarn)
+    /// Clean global Node.js and JS runtime caches (npm, pnpm, and yarn, plus Bun and Deno)
     #[arg(long)]
     pub node: bool,
 
@@ -45,6 +45,10 @@ pub struct Cli {
     /// Clean Docker build cache and dangling images
     #[arg(long)]
     pub docker: bool,
+
+    /// Clean global JVM and mobile caches (Gradle, Maven, and Flutter pub-cache)
+    #[arg(long)]
+    pub jvm: bool,
 
     /// Clean OS-specific developer and system caches (macOS: Xcode DerivedData, Homebrew, and CocoaPods; Linux: Linuxbrew, Flatpak, XDG; Windows: NuGet, Scoop, Chocolatey, WinGet)
     #[arg(long, alias = "macos")]
@@ -90,6 +94,7 @@ impl Cli {
             node: self.node,
             python: self.python,
             docker: self.docker,
+            jvm: self.jvm,
             system: self.system,
         }
     }
@@ -104,7 +109,14 @@ impl Cli {
 
     /// Returns true if any explicit category cleaner flag was provided.
     pub fn has_any_cleaner_flag(&self) -> bool {
-        self.all || self.go || self.rust || self.node || self.python || self.docker || self.system
+        self.all
+            || self.go
+            || self.rust
+            || self.node
+            || self.python
+            || self.docker
+            || self.jvm
+            || self.system
     }
 
     /// Returns true when the interactive TUI should be launched.
@@ -175,7 +187,9 @@ mod tests {
         let help = Cli::command().render_help().to_string();
         assert!(help.contains("~/.cargo/registry"));
         assert!(help.contains("npm, pnpm, and yarn"));
+        assert!(help.contains("Bun and Deno"));
         assert!(help.contains("pip, uv, and Poetry"));
+        assert!(help.contains("Gradle, Maven, and Flutter pub-cache"));
         assert!(help.contains("Xcode DerivedData, Homebrew, and CocoaPods"));
         assert!(help.contains(".next, .nuxt, dist, build"));
     }
@@ -231,6 +245,16 @@ mod tests {
         assert!(cli.has_any_cleaner_flag());
         assert!(!cli.should_launch_tui());
         assert!(cli.caches().docker);
+        assert!(!cli.caches().go);
+    }
+
+    #[test]
+    fn jvm_flag_enables_jvm_cleaners_and_disables_default_tui() {
+        let cli = Cli::try_parse_from(["dust", "--jvm", "--dry-run"]).unwrap();
+        assert!(cli.jvm);
+        assert!(cli.has_any_cleaner_flag());
+        assert!(!cli.should_launch_tui());
+        assert!(cli.caches().jvm);
         assert!(!cli.caches().go);
     }
 }
