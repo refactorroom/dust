@@ -4,9 +4,11 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::cli::DeleteMode;
-use crate::utils::{dir_size, safe_clean_dir_contents_within};
+use crate::utils::{dir_size, run_command_capture, safe_clean_dir_contents_within};
 
 pub mod go;
+pub mod macos;
+pub mod node;
 pub mod rust;
 
 /// High-level category of a cache cleaner.
@@ -67,7 +69,16 @@ pub fn build_cleaners(go: bool, rust: bool, node: bool, macos: bool) -> Vec<Box<
     if rust {
         cleaners.push(Box::new(rust::RustCleaner::new()));
     }
-    let _ = (node, macos);
+    if node {
+        cleaners.push(Box::new(node::NpmCleaner::new()));
+        cleaners.push(Box::new(node::PnpmCleaner::new()));
+        cleaners.push(Box::new(node::YarnCleaner::new()));
+    }
+    if macos {
+        cleaners.push(Box::new(macos::XcodeDerivedDataCleaner::new()));
+        cleaners.push(Box::new(macos::HomebrewCleaner::new()));
+        cleaners.push(Box::new(macos::CocoaPodsCleaner::new()));
+    }
     cleaners
 }
 
@@ -117,6 +128,70 @@ pub(crate) fn clean_dirs_within(
     }
 }
 
+pub(crate) fn skipped_result(target: &str, category: CleanCategory, reason: &str) -> CleanResult {
+    CleanResult {
+        target: target.to_string(),
+        category,
+        bytes: 0,
+        status: CleanStatus::Skipped(reason.to_string()),
+    }
+}
+
+pub(crate) fn clean_dirs_with_mode(
+    target: &str,
+    category: CleanCategory,
+    dirs: &[PathBuf],
+    mode: DeleteMode,
+    allowed_root: &Path,
+) -> CleanResult {
+    if mode == DeleteMode::DryRun {
+        return CleanResult {
+            target: target.to_string(),
+            category,
+            bytes: sum_existing_dir_sizes(dirs),
+            status: CleanStatus::DryRun,
+        };
+    }
+
+    clean_dirs_within(target, category, dirs, mode, allowed_root)
+}
+
+pub(crate) fn clean_with_command_or_trash(
+    target: &str,
+    category: CleanCategory,
+    dirs: &[PathBuf],
+    mode: DeleteMode,
+    allowed_root: &Path,
+    program: &str,
+    args: &[&str],
+) -> CleanResult {
+    match mode {
+        DeleteMode::DryRun | DeleteMode::Trash => {
+            clean_dirs_with_mode(target, category, dirs, mode, allowed_root)
+        }
+        DeleteMode::Permanent => {
+            let before = sum_existing_dir_sizes(dirs);
+            match run_command_capture(program, args) {
+                Ok(_) => {
+                    let after = sum_existing_dir_sizes(dirs);
+                    CleanResult {
+                        target: target.to_string(),
+                        category,
+                        bytes: before.saturating_sub(after),
+                        status: CleanStatus::Freed,
+                    }
+                }
+                Err(err) => CleanResult {
+                    target: target.to_string(),
+                    category,
+                    bytes: 0,
+                    status: CleanStatus::Error(err.to_string()),
+                },
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn build_cleaners_respects_flags_and_all_cleaners_registers_go_and_rust() {
+    fn build_cleaners_respects_flags_and_all_cleaners_registers_all_eight() {
         assert!(build_cleaners(false, false, false, false).is_empty());
 
         let only_go = build_cleaners(true, false, false, false);
@@ -142,9 +217,27 @@ mod tests {
         assert_eq!(only_rust.len(), 1);
         assert_eq!(only_rust[0].category(), CleanCategory::Rust);
 
+        let only_node = build_cleaners(false, false, true, false);
+        assert_eq!(only_node.len(), 3);
+        assert!(only_node
+            .iter()
+            .all(|c| c.category() == CleanCategory::Node));
+
+        let only_macos = build_cleaners(false, false, false, true);
+        assert_eq!(only_macos.len(), 3);
+        assert!(only_macos
+            .iter()
+            .all(|c| c.category() == CleanCategory::MacOS));
+
         let all = all_cleaners();
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 8);
         assert_eq!(all[0].category(), CleanCategory::Go);
         assert_eq!(all[1].category(), CleanCategory::Rust);
+        assert_eq!(all[2].category(), CleanCategory::Node);
+        assert_eq!(all[3].category(), CleanCategory::Node);
+        assert_eq!(all[4].category(), CleanCategory::Node);
+        assert_eq!(all[5].category(), CleanCategory::MacOS);
+        assert_eq!(all[6].category(), CleanCategory::MacOS);
+        assert_eq!(all[7].category(), CleanCategory::MacOS);
     }
 }
