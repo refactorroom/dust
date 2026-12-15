@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="page-type" content="software">
 <meta name="site-kind" content="software">
-<title>Dust — Developer cache cleaner for macOS</title>
-<meta name="description" content="Find the biggest developer caches on your Mac. Move selected caches to Trash or preview project cleanup in Terminal.">
+<title>Dust — Developer cache scanner for Windows, Linux and macOS</title>
+<meta name="description" content="Inspect developer caches on Windows, Linux and macOS with Dust 0.2.0. See unique file sizes without deleting anything.">
 <link rel="canonical" href="https://refactorroom.github.io/dust/">
 <meta property="og:url" content="https://refactorroom.github.io/dust/">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Dust — Developer cache cleaner for macOS">
+<meta property="og:title" content="Dust — Developer cache scanner for Windows, Linux and macOS">
 <meta property="og:description" content="See how much space your developer tools use and choose what to clean.">
 <meta property="og:image" content="https://refactorroom.github.io/dust/share.jpg">
 <meta name="theme-color" content="#dfdedb">
@@ -64,13 +64,13 @@
   <section class="hero hero--collage" data-enter aria-labelledby="hero-h">
     <div class="wrap"><div class="hero-text grid hero__grid">
       <div class="hero__text span-5">
-        <h1 id="hero-h">Clean developer caches on your Mac</h1>
-        <p class="hero__lead">Dust lists your largest caches first. See how much space Xcode, Cargo, npm and other tools use, then choose what to move to Trash.</p>
+        <h1 id="hero-h">Find your largest developer caches</h1>
+        <p class="hero__lead">Scan caches on Windows, Linux and macOS. Dust shows where your tools store files and counts shared data once.</p>
         <div class="btn-row">
-          <a class="btn btn--primary" href="https://github.com/refactorroom/dust/releases/download/v0.1.0/Dust-0.1.0-macOS-arm64.zip">Download Dust</a>
-          <a class="btn btn--secondary" href="https://github.com/refactorroom/dust/blob/v0.1.0/README.md#open-the-macos-app">View build guide</a>
+          <a class="btn btn--primary" href="#install">Install Dust</a>
+          <a class="btn btn--secondary" href="#terminal">See scan commands</a>
         </div>
-        <p class="hero__proof">v0.1.0 · Apple Silicon · macOS 14 or later</p>
+        <p class="hero__proof">v0.2.0 · CLI and terminal UI · Build from source</p>
       </div>
       <div class="hero__art span-6 start-7">
         <div class="silk" data-fx="silk-folds"></div>
@@ -84,33 +84,31 @@
   </section>
   <section class="section statement section--surface" id="cleanup" data-moment="word-highlight" aria-labelledby="cleanup-h">
     <div class="wrap">
-      <h2 id="cleanup-h">Desktop cleanup</h2>
+      <h2 id="cleanup-h">Desktop cleanup on macOS</h2>
       <p class="mo-wh__text">Choose Clean for one cache or Clean All for the whole list. Dust shows the names and total size before you move anything to <strong>Trash</strong>.</p>
-      <p class="t-lead">Empty Trash to reclaim the space. Press ⌘R in Dust to scan again.</p>
+      <p class="t-lead">Press ⌘R to scan again. Empty Trash to reclaim the space. <a href="https://github.com/refactorroom/dust/releases/tag/v0.1.0">Download the v0.1.0 app for Apple Silicon</a> (macOS 14 or later).</p>
     </div>
   </section>
   <section class="section bg-dusk" id="terminal" aria-labelledby="terminal-h">
     <div class="wrap">
       <div class="section-head">
-        <h2 id="terminal-h">Preview project cleanup in Terminal</h2>
-        <p>Build the CLI with <code>make install</code> in the repository. Replace <code>~/Workspaces</code> with your project folder. Keep <code>--dry-run</code> to see sizes without deleting files. The CLI defaults to permanent deletion.</p>
+        <h2 id="terminal-h">Scan without deleting files</h2>
+        <p>Dust 0.2.0 adds read-only scans for Bun, pip, uv, gopls, golangci-lint and Playwright. Run <code>dust scan</code> to inspect global caches. Project scans require a folder you choose.</p>
       </div>
       <div class="app-frame frame" data-visual>
         <div class="bar"><span aria-hidden="true">● ● ●</span> Terminal</div>
         <div class="session">
-          <code>dust --projects ~/Workspaces --aggressive --dry-run</code>
-          <table aria-label="Example project dry run">
-            <thead><tr><th>Target</th><th>Size</th><th>Status</th></tr></thead>
+          <code>dust scan</code>
+          <table aria-label="Read-only scan commands">
+            <thead><tr><th>What to inspect</th><th>Command</th></tr></thead>
             <tbody>
-              <tr><td>atlas/target</td><td>2.52 GiB</td><td>Dry-Run</td></tr>
-              <tr><td>storefront/node_modules</td><td>812 MiB</td><td>Dry-Run</td></tr>
-              <tr><td>storefront/.next</td><td>355 MiB</td><td>Dry-Run</td></tr>
-              <tr><td>docs/node_modules</td><td>274 MiB</td><td>Dry-Run</td></tr>
-              <tr><td>worker/target</td><td>139 MiB</td><td>Dry-Run</td></tr>
-              <tr><td>docs/dist</td><td>42 MiB</td><td>Dry-Run</td></tr>
+              <tr><td>Interactive report</td><td>dust scan --tui</td></tr>
+              <tr><td>Playwright browsers</td><td>dust scan --ecosystem playwright</td></tr>
+              <tr><td>Python caches</td><td>dust scan --ecosystem pip --ecosystem uv</td></tr>
+              <tr><td>Current project tree</td><td>dust scan --projects .</td></tr>
             </tbody>
           </table>
-          <p>Total space reclaimed: 4.10 GiB in 0.0s (dry-run)</p>
+          <p>Press q to exit the interactive report or Ctrl-C to cancel a scan.</p>
         </div>
       </div>
     </div>
@@ -120,9 +118,9 @@
   <div class="wrap">
     <div class="closing__cta close--word">
       <div class="section-head--split">
-        <div><h2 id="close-h">Install Dust on macOS</h2>
-          <p class="t-lead">Unzip the download and drag Dust.app to Applications. Apple hasn’t notarized this build, so macOS may block it. You can also build Dust from source.</p></div>
-        <a class="btn btn--primary" href="https://github.com/refactorroom/dust/releases/download/v0.1.0/Dust-0.1.0-macOS-arm64.zip">Download Dust</a>
+        <div><h2 id="close-h">Install Dust 0.2.0</h2>
+          <p class="t-lead">With Rust installed, run <code>cargo install --locked --git https://github.com/refactorroom/dust --branch main</code> to build the terminal tools.</p></div>
+        <a class="btn btn--primary" href="https://github.com/refactorroom/dust#build-from-source">Build guide</a>
       </div>
       <p class="close__word" aria-hidden="true">Dust<img loading="lazy" src="dust.png" alt="" width="200" height="200"></p>
     </div>
@@ -130,8 +128,8 @@
       <div class="grid">
         <div class="span-4"><a class="nav__logo" href="#top"><img loading="lazy" src="dust.png" alt="" width="42" height="42">Dust</a></div>
         <div class="span-2 footer__col"><h3>App</h3><ul><li><a href="#cleanup">Desktop cleanup</a></li><li><a href="#terminal">Terminal</a></li></ul></div>
-        <div class="span-2 footer__col"><h3>Release</h3><ul><li><a href="https://github.com/refactorroom/dust/releases/tag/v0.1.0">Release notes</a></li><li><a href="https://github.com/refactorroom/dust/releases/download/v0.1.0/SHA256SUMS.txt">Checksum</a></li></ul></div>
-        <div class="span-2 footer__col"><h3>Guides</h3><ul><li><a href="https://github.com/refactorroom/dust/blob/v0.1.0/README.md#open-the-macos-app">View build guide</a></li><li><a href="https://github.com/refactorroom/dust#command-line">CLI options</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Release</h3><ul><li><a href="https://github.com/refactorroom/dust/blob/main/docs/releases/0.2.0.md">0.2.0 notes</a></li><li><a href="https://github.com/refactorroom/dust/releases/download/v0.1.0/SHA256SUMS.txt">0.1.0 checksum</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Guides</h3><ul><li><a href="https://github.com/refactorroom/dust/blob/main/README.md#build-from-source">View build guide</a></li><li><a href="https://github.com/refactorroom/dust#command-line">CLI options</a></li></ul></div>
         <div class="span-2 footer__col"><h3>Project</h3><ul><li><a href="https://github.com/refactorroom/dust">GitHub</a></li><li><a href="https://github.com/refactorroom/dust/issues">Issues</a></li></ul></div>
       </div>
       <div class="footer__legal"><span>© 2026 Akkarapon Phikulsri</span><a href="https://github.com/refactorroom/dust/blob/main/LICENSE">MIT License</a></div>

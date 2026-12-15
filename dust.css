@@ -13,14 +13,14 @@
 .session code::before { content:'$ '; color:#72d8a4 }
 .session table { width:100%; margin:24px 0; text-align:left; border-collapse:collapse }
 .session :is(th,td) { padding:6px 0; border-bottom:1px solid #344054 }
-.session :is(th,td):nth-child(n+2) { text-align:right; white-space:nowrap; padding-left:12px }
+.session :is(th,td):nth-child(n+2) { text-align:right; white-space:normal; padding-left:12px }
 @media(max-width:1023px){
  .hero--collage .hero__text { align-self:stretch }
  .hero__art > .ly-piece--main { max-width:620px }
  .hero__art > .ly-piece--note { display:none }
 }
 @media(max-width:639px){
- .session :is(th,td):last-child { display:none }
+ .session :is(th,td):first-child { width:34% }
  .hero__art > .ly-piece--main { left:12px; top:16px; width:calc(100% - 24px) }
 }
 .close__word { line-height:1; overflow:visible }
@@ -61,3 +61,6 @@ html[data-buttons="pill"] .btn--secondary { border-color:#77766e }
  #install .wrap { row-gap:16px }
  .closing__links { gap:12px }
 }
+
+#install code { overflow-wrap:anywhere; font-size:0.84em }
+#cleanup .t-lead a { text-decoration:underline }
