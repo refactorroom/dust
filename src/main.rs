@@ -1,5 +1,6 @@
 mod cleaners;
 mod cli;
+mod platform;
 mod scanner;
 mod tui;
 mod ui;

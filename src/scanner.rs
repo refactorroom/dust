@@ -88,7 +88,7 @@ fn collect_candidates(dir: &Path, aggressive: bool) -> Vec<Candidate> {
     let mut subdirs = Vec::new();
 
     for entry in entries.flatten() {
-        // `DirEntry::file_type` does not follow symlinks on Unix.
+        // `DirEntry::file_type` does not follow symlinks.
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
@@ -164,6 +164,7 @@ pub fn scan_projects(config: &ScanConfig) -> Vec<ProjectArtifact> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::test_helpers::create_dir_symlink;
 
     #[test]
     fn matches_verified_artifacts_only_and_never_descends_into_matched() {
@@ -276,14 +277,13 @@ mod tests {
         std::fs::write(ext_proj.join("Cargo.toml"), "[package]").unwrap();
         std::fs::write(ext_proj.join("target/bin"), vec![0u8; 1024]).unwrap();
 
-        std::os::unix::fs::symlink(&ext_proj, root.path().join("linked-proj")).unwrap();
+        create_dir_symlink(&ext_proj, &root.path().join("linked-proj")).unwrap();
 
         // Symlinked node_modules inside a valid node project
         let local_node = root.path().join("local-node");
         std::fs::create_dir_all(&local_node).unwrap();
         std::fs::write(local_node.join("package.json"), "{}").unwrap();
-        std::os::unix::fs::symlink(ext_proj.join("target"), local_node.join("node_modules"))
-            .unwrap();
+        create_dir_symlink(&ext_proj.join("target"), &local_node.join("node_modules")).unwrap();
 
         let results = scan_projects(&ScanConfig {
             root: root.path().to_path_buf(),
