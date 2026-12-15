@@ -12,9 +12,14 @@
 //! ```
 
 mod cleaners;
+mod config;
 mod measure;
 mod platform;
 mod query;
+pub use config::{
+    default_config_path, default_config_template, expand_tilde, load_config_from, ConfigError,
+    CustomCacheConfig, DefaultsConfig, DustConfig,
+};
 pub use measure::{ScanReport, ScanRow, Scope};
 mod providers;
 pub use providers::{ScanRequest, PROVIDERS};
