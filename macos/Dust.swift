@@ -148,13 +148,6 @@ struct Dashboard: View {
                 VStack(spacing: 0) {
                     ForEach(Array(caches.enumerated()), id: \.element.id) { index, cache in
                         row(cache)
-                            .keyframeAnimator(initialValue: 1.0, trigger: reduceMotion ? 0 : scan) { view, value in
-                                view.opacity(value).offset(y: (1 - value) * 12)
-                            } keyframes: { _ in
-                                MoveKeyframe(0.0)
-                                LinearKeyframe(0.0, duration: Double(index) * 0.065)
-                                CubicKeyframe(1.0, duration: 0.35)
-                            }
                             .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 14))
                                 .animation(.easeOut(duration: 0.38).delay(Double(index) * 0.075)))
                         Divider().padding(.leading, 54)
