@@ -34,7 +34,7 @@ pub use history::{
     record_cleanup_history, summarize_history, HistoryEntry, HistorySummary,
 };
 pub use measure::{ScanReport, ScanRow, Scope};
-pub use platform::reveal_in_file_manager;
+pub use platform::{can_reveal_in_file_manager, reveal_in_file_manager};
 pub use schedule::{
     render_current_os_schedule, render_linux_systemd, render_macos_launchd,
     render_windows_task_scheduler, ScheduleCadence,
