@@ -20,6 +20,8 @@ pub enum Command {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     WslHelper,
+    /// Explore, filter, pin, and clean project build artifacts.
+    Projects(crate::projects::Args),
     /// Restore a recorded Trash move without overwriting a replacement.
     Restore { id: String },
     /// Inspect caches without cleaning. Defaults to all supported global providers.
@@ -43,7 +45,10 @@ pub enum Command {
 }
 
 impl Command {
-    pub fn run(self) -> anyhow::Result<()> {
+    pub fn run(self, config_path: Option<PathBuf>) -> anyhow::Result<()> {
+        if let Self::Projects(args) = self {
+            return crate::projects::run(args, config_path);
+        }
         #[cfg(windows)]
         if let Self::Wsl(args) = self {
             return crate::wsl::run(args);

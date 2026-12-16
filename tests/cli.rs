@@ -838,3 +838,179 @@ fn desktop_go_fallback_is_read_only() {
     );
     assert!(go.iter().all(|r| r["eligible"] == false));
 }
+
+#[test]
+fn projects_subcommands_scan_list_pin_and_clean_respect_policy() {
+    let tmp = create_home_tempdir();
+    let cfg = tmp.path().join("config.toml");
+    let root1 = tmp.path().join("ws1");
+    let nested = root1.join("nested");
+    let root2 = tmp.path().join("ws2");
+
+    let proj_a = root1.join("alpha");
+    std::fs::create_dir_all(proj_a.join("target/debug")).unwrap();
+    std::fs::write(proj_a.join("Cargo.toml"), "[package]\nname = \"alpha\"\n").unwrap();
+    std::fs::write(proj_a.join("target/debug/a.rlib"), vec![0u8; 4096]).unwrap();
+
+    let proj_b = nested.join("beta");
+    std::fs::create_dir_all(proj_b.join("target/debug")).unwrap();
+    std::fs::write(proj_b.join("Cargo.toml"), "[package]\nname = \"beta\"\n").unwrap();
+    std::fs::write(proj_b.join("target/debug/b.rlib"), vec![0u8; 8192]).unwrap();
+
+    let proj_c = root2.join("gamma");
+    std::fs::create_dir_all(proj_c.join("node_modules/pkg")).unwrap();
+    std::fs::write(proj_c.join("package.json"), "{}").unwrap();
+    std::fs::write(proj_c.join("node_modules/pkg/index.js"), vec![0u8; 2048]).unwrap();
+
+    let home = tmp.path().canonicalize().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dust"))
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("DUST_HISTORY_FILE", home.join("history.jsonl"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // 1. Scan multiple roots including a nested root -> deduplicates nested root.
+    let scan_out = run(&[
+        "projects",
+        "scan",
+        root1.to_str().unwrap(),
+        nested.to_str().unwrap(),
+        root2.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        scan_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&scan_out.stderr)
+    );
+    let scan_json: serde_json::Value = serde_json::from_slice(&scan_out.stdout).unwrap();
+    assert_eq!(scan_json["roots"].as_array().unwrap().len(), 2);
+    assert_eq!(scan_json["projects"].as_array().unwrap().len(), 3);
+
+    // 2. Pin proj_b -> persists pin to config.
+    let pin_out = run(&[
+        "projects",
+        "pin",
+        proj_b.to_str().unwrap(),
+        "--config",
+        cfg.to_str().unwrap(),
+    ]);
+    assert!(
+        pin_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&pin_out.stderr)
+    );
+    assert!(cfg.exists());
+
+    // 3. List with --search, --stack, --sort, --json -> shows pinned: true for proj_b.
+    let list_out = run(&[
+        "projects",
+        "list",
+        root1.to_str().unwrap(),
+        root2.to_str().unwrap(),
+        "--search",
+        "beta",
+        "--stack",
+        "rust",
+        "--sort",
+        "size",
+        "--config",
+        cfg.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        list_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let list_json: serde_json::Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    let listed = list_json["projects"].as_array().unwrap();
+    // "beta" matches 'e', "alpha" does not; "gamma" is node, filtered out by --stack rust.
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["name"], "beta");
+    assert_eq!(listed[0]["pinned"], true);
+
+    // 4. Dry-run clean -> preview only, nothing deleted.
+    let dry_out = run(&[
+        "projects",
+        "clean",
+        root1.to_str().unwrap(),
+        "--config",
+        cfg.to_str().unwrap(),
+        "-n",
+    ]);
+    assert!(
+        dry_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dry_out.stderr)
+    );
+    let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
+    assert!(dry_stdout.contains("Dry-Run"), "stdout:\n{dry_stdout}");
+    assert!(proj_a.join("target/debug/a.rlib").exists());
+    assert!(proj_b.join("target/debug/b.rlib").exists());
+
+    // 4b. Noninteractive clean without --yes fails cleanly without deleting.
+    let no_yes_out = run(&[
+        "projects",
+        "clean",
+        root1.to_str().unwrap(),
+        "--config",
+        cfg.to_str().unwrap(),
+        "--trash",
+    ]);
+    assert!(!no_yes_out.status.success());
+    assert!(String::from_utf8_lossy(&no_yes_out.stderr).contains("Noninteractive"));
+    assert!(proj_a.join("target/debug/a.rlib").exists());
+
+    // 5. Clean with --trash --yes -> moves eligible unpinned target to Trash, skips pinned project.
+    let clean_out = run(&[
+        "projects",
+        "clean",
+        root1.to_str().unwrap(),
+        "--config",
+        cfg.to_str().unwrap(),
+        "--trash",
+        "--yes",
+    ]);
+    assert!(
+        clean_out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&clean_out.stdout),
+        String::from_utf8_lossy(&clean_out.stderr)
+    );
+    assert!(!proj_a.join("target").exists());
+    assert!(proj_b.join("target/debug/b.rlib").exists());
+
+    // 6. Unpin proj_b -> removes pin.
+    let unpin_out = run(&[
+        "projects",
+        "unpin",
+        proj_b.to_str().unwrap(),
+        "--config",
+        cfg.to_str().unwrap(),
+    ]);
+    assert!(
+        unpin_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&unpin_out.stderr)
+    );
+
+    // 7. Legacy `dust --projects <root> --older-than 30 -n` still works identically.
+    let legacy_out = run(&[
+        "--projects",
+        root2.to_str().unwrap(),
+        "--older-than",
+        "30",
+        "-n",
+    ]);
+    assert!(
+        legacy_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&legacy_out.stderr)
+    );
+    assert!(proj_c.join("node_modules/pkg/index.js").exists());
+}

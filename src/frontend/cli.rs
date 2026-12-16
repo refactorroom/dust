@@ -103,7 +103,7 @@ pub struct Cli {
     pub json: bool,
 
     /// Load configuration from an explicit TOML file instead of the default config path
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", global = true)]
     pub config: Option<PathBuf>,
 
     /// Write a starter config.toml template and exit (refuses to overwrite existing files)

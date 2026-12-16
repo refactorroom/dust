@@ -2,6 +2,7 @@ mod cli;
 #[cfg(target_os = "macos")]
 mod desktop;
 mod inspect;
+mod projects;
 mod tui;
 mod ui;
 #[cfg(any(windows, target_os = "linux", test))]
@@ -16,7 +17,7 @@ fn main() -> anyhow::Result<()> {
 
 fn run(cli: Cli) -> anyhow::Result<()> {
     if let Some(command) = cli.command {
-        return command.run();
+        return command.run(cli.config);
     }
     if cli.init_config {
         if cli.dry_run {
