@@ -16,6 +16,7 @@ fn shared_files_and_cancelled_walk() {
             root: project.into(),
             aggressive: false,
             older_than_days: None,
+            excludes: Vec::new(),
         }),
         ..Default::default()
     };
@@ -44,6 +45,7 @@ fn partial_walk() {
                 root: root.into(),
                 aggressive: false,
                 older_than_days: None,
+                excludes: Vec::new(),
             }),
             ..Default::default()
         },

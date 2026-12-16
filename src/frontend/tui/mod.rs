@@ -17,7 +17,7 @@ use ratatui::Terminal;
 
 use crate::cli::Cli;
 use crate::ui::create_spinner;
-use dust::{Caches, CleanCategory, CleanResult, CleanStatus, DeleteMode, Plan, Target};
+use dust::{Caches, CleanCategory, CleanResult, CleanStatus, DeleteMode, DustConfig, Plan, Target};
 
 /// Checklist state kept alongside its discovered target.
 struct TuiItem {
@@ -327,16 +327,17 @@ impl TuiApp {
     }
 }
 
-/// Scans global caches and optional `--projects` directory, then runs the interactive TUI.
-pub(super) fn run_tui(cli: &Cli) -> anyhow::Result<()> {
+/// Scans global caches, custom caches, and `--projects` or configured project roots, then runs the interactive TUI.
+pub(super) fn run_tui(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
     let spinner = create_spinner("Scanning caches and project artifacts...");
-    let plan = Plan::scan(Caches::ALL, cli.projects_config().as_ref());
+    let project_configs = cli.projects_configs(config, true);
+    let plan = Plan::scan_with_config(Caches::ALL, &config.custom_caches, &project_configs);
     let items = plan.targets.into_iter().map(TuiItem::new).collect();
 
     spinner.finish_and_clear();
 
     let mut guard = TerminalGuard::new()?;
-    let mut app = TuiApp::new(items, cli.delete_mode());
+    let mut app = TuiApp::new(items, cli.effective_delete_mode(config));
     let mut progress_rx: Option<mpsc::Receiver<CleanProgress>> = None;
 
     loop {
@@ -418,6 +419,7 @@ mod tests {
             root: root.path().to_owned(),
             aggressive: false,
             older_than_days: None,
+            excludes: Vec::new(),
         };
         let items = Plan::scan(Caches::default(), Some(&config))
             .targets

@@ -13,6 +13,11 @@ fn main() -> anyhow::Result<()> {
     if let Some(command) = cli.command {
         return command.run();
     }
+    if cli.init_config {
+        let path = cli.init_config_file()?;
+        println!("Created config file at {}", path.display());
+        return Ok(());
+    }
     if cli.macos && !cfg!(target_os = "macos") {
         anyhow::bail!("--macos is unsupported on this host");
     }
@@ -21,9 +26,12 @@ fn main() -> anyhow::Result<()> {
         anyhow::bail!("--desktop is unsupported on this host");
         #[cfg(target_os = "macos")]
         desktop::run(&cli)
-    } else if cli.should_launch_tui() {
-        tui::run_tui(&cli)
     } else {
-        cli::run_cli(&cli)
+        let config = cli.load_config()?;
+        if cli.should_launch_tui() {
+            tui::run_tui(&cli, &config)
+        } else {
+            cli::run_cli(&cli, &config)
+        }
     }
 }

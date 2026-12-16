@@ -49,6 +49,7 @@ impl Command {
                 root,
                 aggressive,
                 older_than_days: older_than,
+                excludes: Vec::new(),
             }),
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -191,6 +192,7 @@ mod tests {
                     root: root.into(),
                     aggressive: true,
                     older_than_days: None,
+                    excludes: Vec::new(),
                 }),
                 ..Default::default()
             },
