@@ -198,7 +198,7 @@ impl Cli {
 
     /// Returns true when the interactive TUI should be launched.
     pub fn should_launch_tui(&self) -> bool {
-        self.tui || (!self.has_any_cleaner_flag() && self.projects.is_none())
+        self.tui || (!self.json && !self.has_any_cleaner_flag() && self.projects.is_none())
     }
 
     /// Resolves the deletion mode from CLI flags alone; `--dry-run` takes precedence over `--trash`.
@@ -278,6 +278,11 @@ impl Cli {
 pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
     let start = Instant::now();
     let mode = cli.effective_delete_mode(config);
+    if cli.json && !cli.has_any_cleaner_flag() && cli.projects.is_none() {
+        anyhow::bail!(
+            "--json requires at least one cleaner flag (e.g. --all) or --projects <PATH>"
+        );
+    }
     if cli.json && mode != DeleteMode::DryRun && !cli.yes {
         anyhow::bail!("--json requires --dry-run or --yes when deleting items");
     }
@@ -511,7 +516,11 @@ mod tests {
     fn json_flag_routing_and_conflicts() {
         let json_only = Cli::try_parse_from(["dust", "--json"]).unwrap();
         assert!(json_only.json);
-        assert!(json_only.should_launch_tui());
+        assert!(!json_only.should_launch_tui());
+
+        let json_dry_run = Cli::try_parse_from(["dust", "--dry-run", "--json"]).unwrap();
+        assert!(json_dry_run.json);
+        assert!(!json_dry_run.should_launch_tui());
 
         let json_projects =
             Cli::try_parse_from(["dust", "--projects", ".", "--dry-run", "--json"]).unwrap();

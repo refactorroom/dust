@@ -597,3 +597,30 @@ fn cli_json_with_yes_deletes_and_reports_freed_json() {
     assert_eq!(report["results"][0]["status"], "Freed");
     assert!(!proj.join("target").exists());
 }
+
+#[test]
+fn cli_json_without_targets_fails_cleanly_without_launching_tui() {
+    let tmp = create_home_tempdir();
+    for args in [&["--dry-run", "--json"][..], &["--json"][..]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dust"))
+            .env("HOME", tmp.path())
+            .env("USERPROFILE", tmp.path())
+            .args(args)
+            .output()
+            .unwrap();
+
+        assert!(!output.status.success(), "args: {args:?}");
+        assert!(
+            output.stdout.is_empty(),
+            "args: {args:?} stdout:\n{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(
+                "--json requires at least one cleaner flag (e.g. --all) or --projects <PATH>"
+            ),
+            "args: {args:?} stderr:\n{stderr}"
+        );
+    }
+}
