@@ -5,10 +5,11 @@ use std::sync::{mpsc, Arc};
 use std::time::SystemTime;
 
 use dust::{
-    default_config_path, explore_projects, filter_and_sort_projects, load_config_from, pin_path,
-    plan_from_project_artifacts, reveal_in_file_manager, save_config_to, unpin_path, Activity,
-    ArtifactEntry, CleanResult, CleanStatus, CleanupPlan, DeleteMode, DustConfig, ProjectEntry,
-    ProjectExplorerReport, ProjectScanOptions, ProjectSort, ProjectStack, Recovery,
+    can_reveal_in_file_manager, default_config_path, explore_projects, filter_and_sort_projects,
+    load_config_from, pin_path, plan_from_project_artifacts, record_cleanup_history,
+    reveal_in_file_manager, save_config_to, unpin_path, Activity, ArtifactEntry, CleanResult,
+    CleanStatus, CleanupPlan, DeleteMode, DustConfig, ProjectEntry, ProjectExplorerReport,
+    ProjectScanOptions, ProjectSort, ProjectStack, Recovery,
 };
 use eframe::egui;
 
@@ -43,6 +44,7 @@ pub struct AppState {
     selected_artifacts: HashSet<String>,
     focused_row: Option<PathBuf>,
     focus_restore_pending: bool,
+    pending_post_trash_focus: Option<(PathBuf, usize)>,
     review_modal: Option<ReviewModalState>,
     last_outcome: Option<Vec<CleanResult>>,
     status_message: Option<String>,
@@ -74,10 +76,11 @@ impl AppState {
             selected_artifacts: HashSet::new(),
             focused_row: None,
             focus_restore_pending: false,
+            pending_post_trash_focus: None,
             review_modal: None,
             last_outcome: None,
             status_message: None,
-            reveal_available: detect_reveal_available(),
+            reveal_available: can_reveal_in_file_manager(),
             scanning: false,
             scan_cancel: None,
             scan_rx: None,
@@ -102,6 +105,7 @@ impl AppState {
             selected_artifacts: HashSet::new(),
             focused_row: None,
             focus_restore_pending: false,
+            pending_post_trash_focus: None,
             review_modal: None,
             last_outcome: None,
             status_message: None,
@@ -253,7 +257,20 @@ impl AppState {
         self.selected_artifacts.retain(|id| valid_ids.contains(id));
         self.report = Some(report);
 
+        let post_trash_focus = self.pending_post_trash_focus.take();
         let visible = self.visible_projects();
+        if let Some((prev_root, previous_index)) = post_trash_focus {
+            if visible.is_empty() {
+                self.focused_row = None;
+            } else if visible.iter().any(|p| p.root == prev_root) {
+                self.focused_row = Some(prev_root);
+            } else {
+                let nearest = previous_index.min(visible.len() - 1);
+                self.focused_row = Some(visible[nearest].root.clone());
+            }
+            self.focus_restore_pending = true;
+            return;
+        }
         if let Some(prev) = previous_focus {
             if visible.iter().any(|p| p.root == prev) {
                 self.focused_row = Some(prev);
@@ -315,11 +332,11 @@ impl AppState {
     #[cfg(test)]
     pub fn toggle_pin_selected(&mut self) {
         if let Some(root) = self.focused_row.clone() {
-            self.toggle_pin(&root);
+            self.toggle_pin(&root, None);
         }
     }
 
-    pub fn toggle_pin(&mut self, project_root: &Path) {
+    pub fn toggle_pin(&mut self, project_root: &Path, ctx: Option<egui::Context>) {
         let is_pinned = self
             .report
             .as_ref()
@@ -336,7 +353,11 @@ impl AppState {
                 self.status_message = Some(format!("Failed to save pins: {err}"));
             }
         }
-        self.run_scan_sync();
+        if let Some(ctx) = ctx {
+            self.start_background_scan(Some(ctx));
+        } else {
+            self.run_scan_sync();
+        }
     }
 
     pub fn open_review_for_selected_project(&mut self) -> bool {
@@ -353,12 +374,32 @@ impl AppState {
         let Some(project) = report.projects.iter().find(|p| p.root == project_root) else {
             return false;
         };
+        if project.pinned {
+            self.status_message = Some("Project is pinned; unpin before cleaning.".into());
+            return false;
+        }
         let artifact_ids: Vec<String> = project
             .artifacts
             .iter()
-            .filter(|a| a.eligible)
+            .filter(|a| a.eligible && a.recovery != Recovery::Expensive)
             .map(|a| a.id.clone())
             .collect();
+        if artifact_ids.is_empty() {
+            if project
+                .artifacts
+                .iter()
+                .any(|a| a.eligible && a.recovery == Recovery::Expensive)
+            {
+                self.status_message = Some(
+                    "Expensive artifacts require individual per-artifact review; expand project and check one artifact at a time."
+                        .into(),
+                );
+            } else {
+                self.status_message =
+                    Some("No eligible bulk artifacts selected for Trash review.".into());
+            }
+            return false;
+        }
         self.open_review_for_ids(&artifact_ids, Some(project_root.to_path_buf()))
     }
 
@@ -387,8 +428,14 @@ impl AppState {
         }
         let mut review = plan.review(DeleteMode::Trash);
         let target_count = review.items().len();
+        let individual = artifact_ids.len() == 1 && target_count == 1;
         for idx in 0..target_count {
-            let _ = review.select(idx, true, true);
+            if let Err(err) = review.select(idx, true, individual) {
+                self.status_message = Some(format!(
+                    "{err}. Expand a project and review one Expensive artifact at a time."
+                ));
+                return false;
+            }
         }
         let preview = review.preview();
         if preview.count() == 0 {
@@ -433,7 +480,18 @@ impl AppState {
         }
     }
 
-    pub fn confirm_trash(&mut self) -> Vec<CleanResult> {
+    pub fn confirm_trash(&mut self, ctx: Option<egui::Context>) -> Vec<CleanResult> {
+        self.confirm_trash_with(ctx, |confirmed, pins, _items| {
+            let results = confirmed.execute_with_pins(&AtomicBool::new(false), pins);
+            record_cleanup_history(DeleteMode::Trash, &results);
+            results
+        })
+    }
+
+    fn confirm_trash_with<F>(&mut self, ctx: Option<egui::Context>, execute: F) -> Vec<CleanResult>
+    where
+        F: FnOnce(dust::ConfirmedPlan, &[PathBuf], &[ReviewItem]) -> Vec<CleanResult>,
+    {
         let Some(mut modal) = self.review_modal.take() else {
             return Vec::new();
         };
@@ -448,11 +506,26 @@ impl AppState {
             .and_then(|root| previous_visible_roots.iter().position(|r| r == root))
             .unwrap_or(0);
 
+        let fresh_pins = match &self.config_path {
+            Some(path) => match load_config_from(path) {
+                Ok(cfg) => {
+                    self.config.pins = cfg.pins;
+                    self.config.pins.clone()
+                }
+                Err(err) => {
+                    self.status_message =
+                        Some(format!("Cannot verify pins from {}: {err}", path.display()));
+                    self.focused_row = modal.return_focus_to;
+                    self.focus_restore_pending = true;
+                    return Vec::new();
+                }
+            },
+            None => self.config.pins.clone(),
+        };
+
         let preview = modal.plan.preview();
         let results = match modal.plan.confirm(&preview) {
-            Ok(confirmed) => {
-                confirmed.execute_with_pins(&AtomicBool::new(false), &self.config.pins)
-            }
+            Ok(confirmed) => execute(confirmed, &fresh_pins, &modal.items),
             Err(err) => {
                 self.status_message = Some(format!("Trash confirmation rejected: {err}"));
                 self.focused_row = modal.return_focus_to;
@@ -472,24 +545,17 @@ impl AppState {
                 _ => {}
             }
         }
-        self.status_message = Some(format!(
-            "Trash complete: {moved} moved, {skipped} skipped, {errors} errors."
-        ));
+        let summary_msg =
+            format!("Trash complete: {moved} moved, {skipped} skipped, {errors} errors.");
         self.last_outcome = Some(results.clone());
+        self.pending_post_trash_focus = modal.return_focus_to.map(|root| (root, previous_index));
 
-        self.run_scan_sync();
-        let surviving = self.visible_projects();
-        if surviving.is_empty() {
-            self.focused_row = None;
-        } else if let Some(prev_root) = modal.return_focus_to {
-            if surviving.iter().any(|p| p.root == prev_root) {
-                self.focused_row = Some(prev_root);
-            } else {
-                let nearest = previous_index.min(surviving.len() - 1);
-                self.focused_row = Some(surviving[nearest].root.clone());
-            }
+        if let Some(ctx) = ctx {
+            self.start_background_scan(Some(ctx));
+        } else {
+            self.run_scan_sync();
         }
-        self.focus_restore_pending = true;
+        self.status_message = Some(summary_msg);
         results
     }
 }
@@ -514,7 +580,10 @@ impl DesktopApp {
             return;
         }
 
-        if ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::R)) {
+        if self.state.review_modal.is_none()
+            && ctx
+                .input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::R))
+        {
             self.state.start_background_scan(Some(ctx.clone()));
             return;
         }
@@ -650,7 +719,10 @@ impl eframe::App for DesktopApp {
                 let checked_count = self.state.selected_artifacts.len();
                 ui.label(format!("{checked_count} artifact(s) checked"));
                 if ui
-                    .add_enabled(checked_count > 0, egui::Button::new("Review Selected for Trash"))
+                    .add_enabled(
+                        checked_count > 0 && !self.state.scanning,
+                        egui::Button::new("Review Selected for Trash"),
+                    )
                     .clicked()
                 {
                     self.state.open_review_for_checked_artifacts();
@@ -773,17 +845,25 @@ impl eframe::App for DesktopApp {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let has_eligible =
-                                        project.artifacts.iter().any(|a| a.eligible);
-                                    if ui
-                                        .add_enabled(
-                                            has_eligible && !project.pinned,
-                                            egui::Button::new("Trash..."),
-                                        )
-                                        .clicked()
-                                    {
+                                    let has_bulk_eligible = !project.pinned
+                                        && project
+                                            .artifacts
+                                            .iter()
+                                            .any(|a| a.eligible && a.recovery != Recovery::Expensive);
+                                    let trash_btn = ui.add_enabled(
+                                        has_bulk_eligible && !self.state.scanning,
+                                        egui::Button::new("Trash..."),
+                                    );
+                                    if trash_btn.clicked() {
                                         select_focus_root = Some(project.root.clone());
                                         review_root = Some(project.root.clone());
+                                    } else if !has_bulk_eligible
+                                        && !project.pinned
+                                        && project.artifacts.iter().any(|a| a.eligible)
+                                    {
+                                        trash_btn.on_disabled_hover_text(
+                                            "Expand project to select and review Expensive artifacts individually",
+                                        );
                                     }
 
                                     let reveal_btn = ui.add_enabled(
@@ -802,7 +882,10 @@ impl eframe::App for DesktopApp {
                                     }
 
                                     let pin_label = if project.pinned { "Unpin" } else { "Pin" };
-                                    if ui.button(pin_label).clicked() {
+                                    if ui
+                                        .add_enabled(!self.state.scanning, egui::Button::new(pin_label))
+                                        .clicked()
+                                    {
                                         toggle_pin_root = Some(project.root.clone());
                                     }
                                 },
@@ -833,7 +916,7 @@ impl eframe::App for DesktopApp {
                 self.state.toggle_expand(&root);
             }
             if let Some(root) = toggle_pin_root {
-                self.state.toggle_pin(&root);
+                self.state.toggle_pin(&root, Some(ctx.clone()));
             }
             if let Some(root) = review_root {
                 self.state.open_review_for_project(&root);
@@ -895,7 +978,7 @@ impl DesktopApp {
         if cancel_clicked {
             self.state.cancel_review();
         } else if confirm_clicked {
-            self.state.confirm_trash();
+            self.state.confirm_trash(Some(ctx.clone()));
         }
     }
 }
@@ -981,34 +1064,6 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn detect_reveal_available() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        command_exists("open")
-    }
-    #[cfg(windows)]
-    {
-        command_exists("explorer.exe")
-    }
-    #[cfg(target_os = "linux")]
-    {
-        command_exists("xdg-open")
-            && (std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty())
-                || std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()))
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
-    {
-        false
-    }
-}
-
-fn command_exists(name: &str) -> bool {
-    let Some(path_var) = std::env::var_os("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path_var).any(|dir| dir.join(name).is_file())
-}
-
 fn configure_fallback_fonts(ctx: &egui::Context) {
     #[cfg(windows)]
     let candidates = [
@@ -1055,6 +1110,7 @@ fn configure_fallback_fonts(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dust::{is_pinned_or_excluded, CleanCategory};
     use std::fs;
 
     fn make_rust_project(dir: &Path, payload_bytes: usize) {
@@ -1071,10 +1127,69 @@ mod tests {
         .unwrap();
     }
 
+    fn make_node_project(dir: &Path, with_dist: bool) {
+        fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        fs::write(dir.join("package.json"), r#"{"name":"sample"}"#).unwrap();
+        fs::write(
+            dir.join("node_modules/pkg/package.json"),
+            r#"{"name":"pkg"}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("node_modules/pkg/index.js"), "console.log(1)").unwrap();
+        if with_dist {
+            fs::create_dir_all(dir.join("dist")).unwrap();
+            fs::write(dir.join("dist/bundle.js"), "console.log(2)").unwrap();
+            let status = std::process::Command::new("git")
+                .args(["-C", dir.to_str().unwrap(), "init"])
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+    }
+
+    fn execute_into_temp_trash(
+        trash_dir: &Path,
+        _confirmed: dust::ConfirmedPlan,
+        pins: &[PathBuf],
+        items: &[ReviewItem],
+    ) -> Vec<CleanResult> {
+        fs::create_dir_all(trash_dir).unwrap();
+        items
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                if is_pinned_or_excluded(&item.path, pins, &[]) {
+                    return CleanResult {
+                        target: item.path.display().to_string(),
+                        category: CleanCategory::Project,
+                        bytes: 0,
+                        status: CleanStatus::Skipped("pinned path".into()),
+                    };
+                }
+                let dest = trash_dir.join(format!("item-{idx}"));
+                match fs::rename(&item.path, &dest) {
+                    Ok(()) => CleanResult {
+                        target: item.path.display().to_string(),
+                        category: CleanCategory::Project,
+                        bytes: item.bytes,
+                        status: CleanStatus::Moved(dest.display().to_string()),
+                    },
+                    Err(err) => CleanResult {
+                        target: item.path.display().to_string(),
+                        category: CleanCategory::Project,
+                        bytes: 0,
+                        status: CleanStatus::Error(err.to_string()),
+                    },
+                }
+            })
+            .collect()
+    }
+
     #[test]
     fn vertical_flow_scan_review_trash_and_focus_restoration() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("workspace");
+        let fake_trash = tmp.path().join("fake-trash");
         make_rust_project(&ws.join("alpha"), 4096);
         make_rust_project(&ws.join("beta"), 2048);
 
@@ -1107,16 +1222,34 @@ mod tests {
         let loaded = load_config_from(&config_path).unwrap();
         assert!(loaded.pins.contains(&row_1_id));
 
-        // Unpin so we can Trash row 1, then open review and confirm Trash.
+        // Unpin, open review, then write a post-preview pin to config_path before confirming -> skipped!
         state.toggle_pin_selected();
         assert!(!state.visible_projects()[1].pinned);
+        assert!(state.open_review_for_selected_project());
+        let mut external_cfg = load_config_from(&config_path).unwrap();
+        assert!(pin_path(&mut external_cfg, row_1_id.clone()));
+        save_config_to(&config_path, &external_cfg).unwrap();
 
+        let post_pin_results = state.confirm_trash_with(None, |confirmed, pins, items| {
+            execute_into_temp_trash(&fake_trash, confirmed, pins, items)
+        });
+        assert_eq!(post_pin_results.len(), 1);
+        assert!(matches!(
+            post_pin_results[0].status,
+            CleanStatus::Skipped(ref r) if r == "pinned path"
+        ));
+        assert!(row_1_id.join("target/debug/libsample.rlib").exists());
+
+        // Unpin again and confirm Trash -> moves into isolated fake_trash without touching OS Trash.
+        state.toggle_pin(&row_1_id, None);
         assert!(
             state.open_review_for_selected_project(),
             "open_review failed: {:?}",
             state.status_message
         );
-        let results = state.confirm_trash();
+        let results = state.confirm_trash_with(None, |confirmed, pins, items| {
+            execute_into_temp_trash(&fake_trash, confirmed, pins, items)
+        });
         assert!(state.review_modal().is_none());
         assert!(
             results
@@ -1124,9 +1257,84 @@ mod tests {
                 .any(|r| matches!(r.status, CleanStatus::Moved(_))),
             "expected Moved result, got {results:?}"
         );
+        assert!(fake_trash.join("item-0").exists());
         // Focus restored to nearest surviving row (alpha).
         assert!(state.focused_row().is_some());
         assert_ne!(state.focused_row(), Some(&row_1_id));
+    }
+
+    #[test]
+    fn multi_expensive_artifacts_require_single_item_review() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        let app = ws.join("web");
+        make_node_project(&app, true);
+
+        let config_path = tmp.path().join("config.toml");
+        let mut state = AppState::new_for_test(config_path, false);
+        state.aggressive = true;
+        state.add_roots(vec![ws]);
+        state.run_scan_sync();
+        assert_eq!(state.visible_projects().len(), 1);
+
+        let project = state.visible_projects()[0].clone();
+        assert_eq!(project.artifacts.len(), 2);
+        assert!(project
+            .artifacts
+            .iter()
+            .all(|a| a.eligible && a.recovery == Recovery::Expensive));
+
+        // Project-level bulk review refuses when only Expensive artifacts exist.
+        assert!(!state.open_review_for_project(&project.root));
+        assert!(state.review_modal().is_none());
+
+        // Multi-selection of Expensive artifacts is rejected by CleanupPlan::select.
+        state.selected_artifacts = project.artifacts.iter().map(|a| a.id.clone()).collect();
+        assert!(!state.open_review_for_checked_artifacts());
+        assert!(state.review_modal().is_none());
+
+        // Single Expensive selection succeeds.
+        state.selected_artifacts.clear();
+        state
+            .selected_artifacts
+            .insert(project.artifacts[0].id.clone());
+        assert!(state.open_review_for_checked_artifacts());
+        assert!(state.review_modal().is_some());
+        assert_eq!(state.review_modal().unwrap().items.len(), 1);
+    }
+
+    #[test]
+    fn ctrl_r_is_ignored_while_review_modal_is_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("workspace");
+        make_rust_project(&ws.join("alpha"), 1024);
+
+        let config_path = tmp.path().join("config.toml");
+        let mut state = AppState::new_for_test(config_path, false);
+        state.add_roots(vec![ws]);
+        state.run_scan_sync();
+        assert!(state.open_review_for_selected_project());
+
+        let mut app = DesktopApp { state };
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            modifiers: egui::Modifiers::CTRL,
+            events: vec![egui::Event::Key {
+                key: egui::Key::R,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            app.handle_keyboard(ctx);
+        });
+        assert!(
+            !app.state.scanning,
+            "Ctrl+R must not start a scan while review modal is open"
+        );
     }
 
     #[test]
