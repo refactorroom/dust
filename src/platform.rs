@@ -299,11 +299,26 @@ pub fn resolve_command_path(cmd: &str) -> Option<PathBuf> {
     }
 }
 
+#[cfg(any(windows, test))]
+fn windows_explorer_select_arg(path: &Path) -> std::io::Result<std::ffi::OsString> {
+    if path.as_os_str().as_encoded_bytes().contains(&b'"') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path contains double quote and cannot be passed to explorer /select",
+        ));
+    }
+    let mut arg = std::ffi::OsString::from("/select,\"");
+    arg.push(path.as_os_str());
+    arg.push("\"");
+    Ok(arg)
+}
+
 /// Reveals `path` in the OS file manager without blocking or inheriting terminal stdio.
 ///
 /// # Errors
 /// Returns an [`std::io::Error`] if the platform file-manager command cannot be spawned.
 pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     use std::process::{Command, Stdio};
 
     #[cfg(target_os = "macos")]
@@ -338,10 +353,11 @@ pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
 
     #[cfg(windows)]
     {
-        let mut arg = std::ffi::OsString::from("/select,");
-        arg.push(path.as_os_str());
+        use std::os::windows::process::CommandExt;
+
+        let raw_arg = windows_explorer_select_arg(path)?;
         Command::new("explorer")
-            .arg(arg)
+            .raw_arg(raw_arg)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -794,6 +810,19 @@ mod tests {
             let resolved = resolve_command_path("cmd").expect("cmd should resolve on Windows");
             assert!(resolved.is_file());
         }
+    }
+
+    #[test]
+    fn windows_explorer_select_arg_quotes_path_and_rejects_double_quotes() {
+        let with_spaces = Path::new(r"C:\Users\Dev User\my project\target");
+        assert_eq!(
+            windows_explorer_select_arg(with_spaces).unwrap(),
+            std::ffi::OsStr::new(r#"/select,"C:\Users\Dev User\my project\target""#)
+        );
+
+        let with_quote = Path::new(r#"C:\Users\bad"path\target"#);
+        let err = windows_explorer_select_arg(with_quote).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 }
 

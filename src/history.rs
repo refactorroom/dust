@@ -85,10 +85,11 @@ pub fn append_history(path: &Path, entry: &HistoryEntry) -> std::io::Result<()> 
             fs::create_dir_all(parent)?;
         }
     }
-    let line =
+    let mut line =
         serde_json::to_string(entry).map_err(|err| Error::new(ErrorKind::InvalidData, err))?;
+    line.push('\n');
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{line}")
+    file.write_all(line.as_bytes())
 }
 
 /// Reads all valid `HistoryEntry` records from `path`, skipping missing files and corrupt lines.

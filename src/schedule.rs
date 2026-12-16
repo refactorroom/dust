@@ -24,15 +24,15 @@ fn xml_escape(input: &str) -> String {
 }
 
 fn format_systemd_exec_path(bin_path: &str) -> String {
-    let escaped_pct = bin_path.replace('%', "%%");
-    if escaped_pct
+    let escaped_spec = bin_path.replace('%', "%%").replace('$', "$$");
+    if escaped_spec
         .chars()
         .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '$'))
     {
-        let escaped = escaped_pct.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped = escaped_spec.replace('\\', "\\\\").replace('"', "\\\"");
         format!("\"{escaped}\"")
     } else {
-        escaped_pct
+        escaped_spec
     }
 }
 
@@ -239,7 +239,7 @@ mod tests {
         );
         assert_eq!(
             format_systemd_exec_path("/opt/o'hare/$home/100%/dust"),
-            "\"/opt/o'hare/$home/100%%/dust\""
+            "\"/opt/o'hare/$$home/100%%/dust\""
         );
         assert_eq!(
             format_systemd_exec_path(r#"/opt/a"b\c/dust"#),

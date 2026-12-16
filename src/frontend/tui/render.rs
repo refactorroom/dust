@@ -43,7 +43,9 @@ pub(super) fn draw_ui(frame: &mut Frame, app: &TuiApp) {
 
 fn draw_top_bar(frame: &mut Frame, area: Rect, app: &TuiApp) {
     let (mode_label, mode_color) = mode_badge(app.mode);
-    let mut spans = vec![
+    let inner_width = usize::from(area.width.saturating_sub(2));
+
+    let prefix_spans = vec![
         Span::styled(
             " dust ",
             Style::default()
@@ -60,23 +62,7 @@ fn draw_top_bar(frame: &mut Frame, area: Rect, app: &TuiApp) {
         Span::raw(" items)"),
     ];
 
-    if let Some(free) = app.disk_free_bytes {
-        let after = free.saturating_add(app.selected_bytes());
-        spans.push(Span::raw(" | Free: "));
-        spans.push(Span::styled(
-            format!("{} → {}", format_bytes(free), format_bytes(after)),
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-
-    spans.extend([
-        Span::raw(" | Sort: "),
-        Span::styled(
-            app.sort_mode.label(),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
+    let mode_spans = vec![
         Span::raw(" | Mode: "),
         Span::styled(
             format!(" {mode_label} "),
@@ -85,7 +71,52 @@ fn draw_top_bar(frame: &mut Frame, area: Rect, app: &TuiApp) {
                 .bg(mode_color)
                 .add_modifier(Modifier::BOLD),
         ),
-    ]);
+    ];
+
+    let sort_spans = vec![
+        Span::raw(" | Sort: "),
+        Span::styled(
+            app.sort_mode.label(),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+    ];
+
+    let free_spans = app.disk_free_bytes.map(|free| {
+        let after = free.saturating_add(app.selected_bytes());
+        vec![
+            Span::raw(" | Free: "),
+            Span::styled(
+                format!("{} → {}", format_bytes(free), format_bytes(after)),
+                Style::default()
+                    .fg(Color::Green)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]
+    });
+
+    let spans_width = |s: &[Span<'_>]| -> usize { s.iter().map(Span::width).sum() };
+
+    let mut used_width = spans_width(&prefix_spans) + spans_width(&mode_spans);
+    let sort_width = spans_width(&sort_spans);
+    let include_sort = inner_width >= 88 && used_width + sort_width <= inner_width;
+    if include_sort {
+        used_width += sort_width;
+    }
+
+    let include_free = free_spans
+        .as_ref()
+        .is_some_and(|free| inner_width >= 105 && used_width + spans_width(free) <= inner_width);
+
+    let mut spans = prefix_spans;
+    if include_free {
+        if let Some(free) = free_spans {
+            spans.extend(free);
+        }
+    }
+    if include_sort {
+        spans.extend(sort_spans);
+    }
+    spans.extend(mode_spans);
 
     let bar = Paragraph::new(Line::from(spans)).block(Block::default().borders(Borders::ALL));
     frame.render_widget(bar, area);
@@ -393,5 +424,37 @@ mod tests {
             rendered.contains("Sort: Size"),
             "expected sort mode in top bar, got: {rendered}"
         );
+    }
+
+    #[test]
+    fn tui_top_bar_keeps_mode_badge_visible_at_80_columns() {
+        for (mode, expected_label) in [
+            (DeleteMode::Trash, "Move to Trash"),
+            (DeleteMode::DryRun, "Dry Run"),
+            (DeleteMode::Permanent, "Delete"),
+        ] {
+            let mut app = TuiApp::new(Vec::new(), mode);
+            app.disk_free_bytes = Some(500 * 1024 * 1024 * 1024); // 500 GiB
+
+            let backend = ratatui::backend::TestBackend::new(80, 15);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal.draw(|frame| draw_ui(frame, &app)).unwrap();
+
+            let rendered: String = terminal
+                .backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect();
+            assert!(
+                rendered.contains("Mode:"),
+                "expected Mode: in 80-col top bar for {mode:?}, got: {rendered}"
+            );
+            assert!(
+                rendered.contains(expected_label),
+                "expected full mode label `{expected_label}` in 80-col top bar, got: {rendered}"
+            );
+        }
     }
 }

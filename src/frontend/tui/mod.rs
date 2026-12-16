@@ -330,7 +330,7 @@ impl TuiApp {
         }
 
         match self.screen {
-            TuiScreen::Checklist => self.handle_checklist_key(code),
+            TuiScreen::Checklist => self.handle_checklist_key(code, modifiers),
             TuiScreen::ConfirmModal => self.handle_confirm_key(code),
             TuiScreen::Cleaning => TuiAction::None,
             TuiScreen::Summary => match code {
@@ -383,10 +383,12 @@ impl TuiApp {
         }
     }
 
-    fn handle_checklist_key(&mut self, code: KeyCode) -> TuiAction {
+    fn handle_checklist_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> TuiAction {
         if self.filter_active {
             match code {
-                KeyCode::Char(c) => {
+                KeyCode::Char(c)
+                    if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
                     self.filter_query.push(c);
                     self.clamp_cursor();
                 }
@@ -936,5 +938,34 @@ mod tests {
         app.handle_key(KeyCode::Enter);
         assert!(app.visible_indices().is_empty());
         assert_eq!(app.handle_key(KeyCode::Char('o')), TuiAction::None);
+    }
+
+    #[test]
+    fn tui_filter_ignores_control_and_alt_modified_chars() {
+        let (_root, items) = named_project_items(&[("rust-app", 1000), ("go-app", 2000)]);
+        let mut app = TuiApp::new(items, DeleteMode::Permanent);
+        app.handle_key(KeyCode::Char('/'));
+        assert!(app.filter_active);
+
+        assert_eq!(
+            app.handle_key_event(KeyCode::Char('a'), KeyModifiers::CONTROL),
+            TuiAction::None
+        );
+        assert_eq!(
+            app.handle_key_event(KeyCode::Char('x'), KeyModifiers::ALT),
+            TuiAction::None
+        );
+        assert!(app.filter_query.is_empty());
+
+        // Shift+Char and unmodified Char should still append normally.
+        assert_eq!(
+            app.handle_key_event(KeyCode::Char('R'), KeyModifiers::SHIFT),
+            TuiAction::None
+        );
+        assert_eq!(
+            app.handle_key_event(KeyCode::Char('u'), KeyModifiers::NONE),
+            TuiAction::None
+        );
+        assert_eq!(app.filter_query, "Ru");
     }
 }

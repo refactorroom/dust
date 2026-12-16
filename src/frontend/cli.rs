@@ -95,7 +95,7 @@ pub struct Cli {
     pub yes: bool,
 
     /// Output structured JSON report instead of human-readable tables
-    #[arg(long, conflicts_with_all = ["tui", "desktop"])]
+    #[arg(long, conflicts_with_all = ["tui", "desktop", "init_config"])]
     pub json: bool,
 
     /// Load configuration from an explicit TOML file instead of the default config path
@@ -107,7 +107,7 @@ pub struct Cli {
     pub init_config: bool,
 
     /// Show cumulative cleanup savings history and recent runs, then exit
-    #[arg(long, conflicts_with_all = ["tui", "desktop", "print_schedule"])]
+    #[arg(long, conflicts_with_all = ["tui", "desktop", "print_schedule", "init_config"])]
     pub history: bool,
 
     /// Print an OS-native scheduled cleanup template (daily or weekly, dry-run by default) and exit
@@ -116,7 +116,7 @@ pub struct Cli {
         value_enum,
         value_name = "CADENCE",
         ignore_case = true,
-        conflicts_with_all = ["tui", "desktop", "history", "json"]
+        conflicts_with_all = ["tui", "desktop", "history", "json", "init_config"]
     )]
     pub print_schedule: Option<ScheduleCadence>,
 }
@@ -592,5 +592,14 @@ mod tests {
         assert!(Cli::try_parse_from(["dust", "--print-schedule", "daily", "--tui"]).is_err());
         assert!(Cli::try_parse_from(["dust", "--print-schedule", "daily", "--desktop"]).is_err());
         assert!(Cli::try_parse_from(["dust", "--print-schedule", "daily", "--json"]).is_err());
+    }
+
+    #[test]
+    fn init_config_conflicts_with_json_history_and_print_schedule() {
+        assert!(Cli::try_parse_from(["dust", "--init-config", "--json"]).is_err());
+        assert!(Cli::try_parse_from(["dust", "--init-config", "--history"]).is_err());
+        assert!(
+            Cli::try_parse_from(["dust", "--init-config", "--print-schedule", "daily"]).is_err()
+        );
     }
 }

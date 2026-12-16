@@ -135,7 +135,7 @@ dust --tui --projects ~/Workspaces --aggressive --dry-run
 | `Enter` / `y` or `Esc` / `n` | Confirm or return to the checklist |
 | `q` / `Esc` | Exit from the checklist or summary |
 
-The checklist footer also previews your estimated free disk space before and after cleaning the currently selected targets.
+The top status bar also previews your estimated free disk space before and after cleaning the currently selected targets.
 
 ## Command line
 
