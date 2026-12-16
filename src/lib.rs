@@ -20,14 +20,14 @@ mod recycle;
 pub use recycle::{restore, restore_destination};
 mod execution;
 mod review;
-pub use policy::Recovery;
+pub use policy::{is_pinned_or_excluded, Recovery};
 pub use review::{CleanupPlan, ConfirmedPlan, Preview};
 mod platform;
 mod query;
 mod schedule;
 pub use config::{
-    default_config_path, default_config_template, expand_tilde, load_config_from, ConfigError,
-    CustomCacheConfig, DefaultsConfig, DustConfig,
+    default_config_path, default_config_template, expand_tilde, load_config_from, pin_path,
+    save_config_to, unpin_path, ConfigError, CustomCacheConfig, DefaultsConfig, DustConfig,
 };
 pub use history::{
     append_history, build_history_entry, default_history_path, read_history,

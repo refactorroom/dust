@@ -4,15 +4,29 @@ use crate::{
 };
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
 type Observer<'a> = &'a mut dyn FnMut(&CleanResult, u64);
 
+fn load_persisted_pins() -> Vec<PathBuf> {
+    crate::default_config_path()
+        .and_then(|path| crate::load_config_from(&path).ok())
+        .map(|cfg| cfg.pins)
+        .unwrap_or_default()
+}
+
 impl ConfirmedPlan {
     pub fn execute(self, cancel: &AtomicBool) -> Vec<CleanResult> {
-        self.run(cancel, crate::recycle::move_item, None)
+        let pins = load_persisted_pins();
+        self.run(cancel, &pins, crate::recycle::move_item, None)
+    }
+
+    /// Executes the confirmed plan while rechecking `pin_paths` immediately
+    /// before moving or deleting each target.
+    pub fn execute_with_pins(self, cancel: &AtomicBool, pin_paths: &[PathBuf]) -> Vec<CleanResult> {
+        self.run(cancel, pin_paths, crate::recycle::move_item, None)
     }
 
     /// Streams each result with the unique logical bytes processed so far by that
@@ -23,11 +37,18 @@ impl ConfirmedPlan {
         cancel: &AtomicBool,
         mut observer: impl FnMut(&CleanResult, u64),
     ) {
-        self.run(cancel, crate::recycle::move_item, Some(&mut observer));
+        let pins = load_persisted_pins();
+        self.run(
+            cancel,
+            &pins,
+            crate::recycle::move_item,
+            Some(&mut observer),
+        );
     }
     fn run(
         self,
         cancel: &AtomicBool,
+        pins: &[PathBuf],
         mut trash: impl FnMut(&Snapshot) -> io::Result<String>,
         mut observer: Option<Observer<'_>>,
     ) -> Vec<CleanResult> {
@@ -42,6 +63,8 @@ impl ConfirmedPlan {
                     CleanStatus::Cancelled
                 } else if !s.valid() {
                     CleanStatus::Skipped("identity, ownership, evidence or contents changed".into())
+                } else if policy::is_pinned_or_excluded(&s.path, pins, &[]) {
+                    CleanStatus::Skipped("pinned path".into())
                 } else if stopped() {
                     CleanStatus::Cancelled
                 } else {
@@ -270,6 +293,7 @@ mod tests {
         let mut progress = vec![];
         let results = p.confirm(&p.preview()).unwrap().run(
             &false.into(),
+            &[],
             |s| {
                 if moved.exists() {
                     return Err(io::Error::other("backend unavailable"));

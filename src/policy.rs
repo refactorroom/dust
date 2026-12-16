@@ -745,14 +745,34 @@ pub(crate) fn mount_id(p: &Path) -> std::io::Result<u64> {
     Ok(stat.stx_mnt_id)
 }
 
+/// Returns `true` if `path` matches, is a descendant of, or contains any entry in
+/// `pins` or `excludes`, comparing both raw and canonicalized paths without lossy
+/// UTF-8 conversion.
+#[must_use]
+pub fn is_pinned_or_excluded(path: &Path, pins: &[PathBuf], excludes: &[PathBuf]) -> bool {
+    let target_canon = path.canonicalize().ok();
+    pins.iter().chain(excludes.iter()).any(|rule| {
+        let rule_canon = rule.canonicalize().ok();
+        let target_candidates = [Some(path), target_canon.as_deref()];
+        let rule_candidates = [Some(rule.as_path()), rule_canon.as_deref()];
+        for target_cand in target_candidates.into_iter().flatten() {
+            for rule_cand in rule_candidates.into_iter().flatten() {
+                if platform::path_starts_with_os(target_cand, rule_cand)
+                    || platform::path_starts_with_os(rule_cand, target_cand)
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+}
+
 impl Plan {
     pub fn with_exclusions(mut self, excludes: &[PathBuf]) -> Self {
         for t in &mut self.targets {
             if let Some(p) = t.path() {
-                if excludes.iter().any(|v| {
-                    let excluded = v.canonicalize().unwrap_or_else(|_| v.clone());
-                    p.starts_with(&excluded) || excluded.starts_with(p)
-                }) {
+                if is_pinned_or_excluded(p, &[], excludes) {
                     t.snapshot = Err("pinned path".into())
                 }
             }
