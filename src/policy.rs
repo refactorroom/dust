@@ -1,12 +1,60 @@
 use crate::{
-    measure::identity, platform, Caches, CleanCategory, Plan, ScanConfig, ScanRequest, Target,
+    measure::identity, platform, utils::run_command_capture_with_timeout, Caches, CleanCategory,
+    Plan, ScanConfig, ScanRequest, Target,
 };
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
+
+const GIT_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GitGuardResult {
+    Untracked,
+    Tracked,
+    Unavailable,
+}
+
+fn find_git_repo_root(path: &Path) -> Option<PathBuf> {
+    let start = path.parent()?;
+    for ancestor in start.ancestors() {
+        let dot_git = ancestor.join(".git");
+        if dot_git.symlink_metadata().is_ok() {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
+pub(crate) fn check_git_tracked(artifact_path: &Path) -> GitGuardResult {
+    let Some(repo_root) = find_git_repo_root(artifact_path) else {
+        return GitGuardResult::Unavailable;
+    };
+    let Ok(rel) = artifact_path.strip_prefix(&repo_root) else {
+        return GitGuardResult::Unavailable;
+    };
+    let (Some(repo_str), Some(rel_str)) = (repo_root.to_str(), rel.to_str()) else {
+        return GitGuardResult::Unavailable;
+    };
+
+    match run_command_capture_with_timeout(
+        "git",
+        &["-C", repo_str, "ls-files", "-z", "--", rel_str],
+        GIT_CHECK_TIMEOUT,
+    ) {
+        Ok(stdout) => {
+            if stdout.is_empty() {
+                GitGuardResult::Untracked
+            } else {
+                GitGuardResult::Tracked
+            }
+        }
+        Err(_) => GitGuardResult::Unavailable,
+    }
+}
 
 type Id = (u64, u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -202,14 +250,39 @@ impl Snapshot {
         scoped_stamp(path, self.wsl)
     }
 
+    pub(crate) fn risk(&self) -> Recovery {
+        self.risk
+    }
+
+    pub(crate) fn selectable(&self) -> bool {
+        !matches!(self.risk, Recovery::Unknown | Recovery::Sensitive)
+    }
+
     pub fn project(path: &Path, root: &Path, excludes: &[PathBuf]) -> Result<Self, String> {
+        Self::project_with_git(path, root, excludes, None)
+    }
+
+    pub(crate) fn project_with_git(
+        path: &Path,
+        root: &Path,
+        excludes: &[PathBuf],
+        prechecked_git: Option<GitGuardResult>,
+    ) -> Result<Self, String> {
         let snap = Self::capture(path, root, "projects").map_err(|e| e.to_string())?;
-        if excludes
-            .iter()
-            .filter_map(|v| v.canonicalize().ok())
-            .any(|v| v.starts_with(&snap.path) || snap.path.starts_with(v))
-        {
+        if is_pinned_or_excluded(&snap.path, &[], excludes) {
             return Err("pinned path".into());
+        }
+        if let Some(name) = snap.path.file_name().and_then(|n| n.to_str()) {
+            if matches!(name, "dist" | "build" | ".next" | ".nuxt") {
+                let guard = prechecked_git.unwrap_or_else(|| check_git_tracked(&snap.path));
+                match guard {
+                    GitGuardResult::Tracked => return Err("contains git-tracked files".into()),
+                    GitGuardResult::Unavailable if matches!(name, "dist" | "build") => {
+                        return Err("repository evidence unavailable for aggressive match".into());
+                    }
+                    GitGuardResult::Untracked | GitGuardResult::Unavailable => {}
+                }
+            }
         }
         Ok(snap)
     }

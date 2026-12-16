@@ -10,23 +10,34 @@ use std::{
 
 type Observer<'a> = &'a mut dyn FnMut(&CleanResult, u64);
 
-fn load_persisted_pins() -> Vec<PathBuf> {
-    crate::default_config_path()
-        .and_then(|path| crate::load_config_from(&path).ok())
+fn load_persisted_pins_from(config_path: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+    let Some(path) = config_path else {
+        return Ok(Vec::new());
+    };
+    crate::load_config_from(path)
         .map(|cfg| cfg.pins)
-        .unwrap_or_default()
+        .map_err(|err| format!("cannot verify pins: {err}"))
+}
+
+fn load_persisted_pins() -> Result<Vec<PathBuf>, String> {
+    load_persisted_pins_from(crate::default_config_path().as_deref())
 }
 
 impl ConfirmedPlan {
     pub fn execute(self, cancel: &AtomicBool) -> Vec<CleanResult> {
         let pins = load_persisted_pins();
-        self.run(cancel, &pins, crate::recycle::move_item, None)
+        self.run(
+            cancel,
+            pins.as_deref().map_err(String::as_str),
+            crate::recycle::move_item,
+            None,
+        )
     }
 
     /// Executes the confirmed plan while rechecking `pin_paths` immediately
     /// before moving or deleting each target.
     pub fn execute_with_pins(self, cancel: &AtomicBool, pin_paths: &[PathBuf]) -> Vec<CleanResult> {
-        self.run(cancel, pin_paths, crate::recycle::move_item, None)
+        self.run(cancel, Ok(pin_paths), crate::recycle::move_item, None)
     }
 
     /// Streams each result with the unique logical bytes processed so far by that
@@ -40,7 +51,7 @@ impl ConfirmedPlan {
         let pins = load_persisted_pins();
         self.run(
             cancel,
-            &pins,
+            pins.as_deref().map_err(String::as_str),
             crate::recycle::move_item,
             Some(&mut observer),
         );
@@ -48,7 +59,7 @@ impl ConfirmedPlan {
     fn run(
         self,
         cancel: &AtomicBool,
-        pins: &[PathBuf],
+        pins: Result<&[PathBuf], &str>,
         mut trash: impl FnMut(&Snapshot) -> io::Result<String>,
         mut observer: Option<Observer<'_>>,
     ) -> Vec<CleanResult> {
@@ -61,34 +72,40 @@ impl ConfirmedPlan {
                 let stopped = || cancel.load(Ordering::Relaxed) || self.1.load(Ordering::Acquire);
                 let status = if stopped() {
                     CleanStatus::Cancelled
-                } else if !s.valid() {
-                    CleanStatus::Skipped("identity, ownership, evidence or contents changed".into())
-                } else if policy::is_pinned_or_excluded(&s.path, pins, &[]) {
-                    CleanStatus::Skipped("pinned path".into())
-                } else if stopped() {
-                    CleanStatus::Cancelled
                 } else {
-                    let result = match self.0.mode() {
-                        DeleteMode::Trash => trash(s).map(CleanStatus::Moved),
-                        DeleteMode::Permanent => delete(s, stopped, |item| {
-                            if !item.dir && processed.insert(item.id) {
-                                bytes += item.len;
-                            }
-                        })
-                        .map(|()| CleanStatus::Deleted),
-                        DeleteMode::DryRun => unreachable!(),
-                    };
-                    result.unwrap_or_else(|e| {
-                        if e.kind() == io::ErrorKind::Interrupted {
-                            CleanStatus::Cancelled
-                        } else if bytes > 0 {
-                            CleanStatus::Error(format!(
-                                "Partial deletion ({bytes} logical bytes deleted): {e}"
-                            ))
-                        } else {
-                            CleanStatus::Error(e.to_string())
+                    match pins {
+                        Err(reason) => CleanStatus::Skipped(reason.to_owned()),
+                        Ok(_) if !s.valid() => CleanStatus::Skipped(
+                            "identity, ownership, evidence or contents changed".into(),
+                        ),
+                        Ok(pins) if policy::is_pinned_or_excluded(&s.path, pins, &[]) => {
+                            CleanStatus::Skipped("pinned path".into())
                         }
-                    })
+                        Ok(_) if stopped() => CleanStatus::Cancelled,
+                        Ok(_) => {
+                            let result = match self.0.mode() {
+                                DeleteMode::Trash => trash(s).map(CleanStatus::Moved),
+                                DeleteMode::Permanent => delete(s, stopped, |item| {
+                                    if !item.dir && processed.insert(item.id) {
+                                        bytes += item.len;
+                                    }
+                                })
+                                .map(|()| CleanStatus::Deleted),
+                                DeleteMode::DryRun => unreachable!(),
+                            };
+                            result.unwrap_or_else(|e| {
+                                if e.kind() == io::ErrorKind::Interrupted {
+                                    CleanStatus::Cancelled
+                                } else if bytes > 0 {
+                                    CleanStatus::Error(format!(
+                                        "Partial deletion ({bytes} logical bytes deleted): {e}"
+                                    ))
+                                } else {
+                                    CleanStatus::Error(e.to_string())
+                                }
+                            })
+                        }
+                    }
                 };
                 let result = CleanResult {
                     target: s.path.display().to_string(),
@@ -293,7 +310,7 @@ mod tests {
         let mut progress = vec![];
         let results = p.confirm(&p.preview()).unwrap().run(
             &false.into(),
-            &[],
+            Ok(&[]),
             |s| {
                 if moved.exists() {
                     return Err(io::Error::other("backend unavailable"));
@@ -308,5 +325,51 @@ mod tests {
         assert!(matches!(results[1].status, CleanStatus::Error(_)));
         assert!(Path::new(&results[1].target).exists());
         assert_eq!(results.iter().map(|r| r.bytes).sum::<u64>(), 0);
+    }
+
+    #[test]
+    fn malformed_persisted_config_fails_closed_on_execution() {
+        let t = tempfile::tempdir().unwrap();
+        let proj = t.path().join("app");
+        std::fs::create_dir_all(proj.join("target/debug")).unwrap();
+        std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
+        let artifact = proj.join("target/debug/liba.rlib");
+        std::fs::write(&artifact, "123456").unwrap();
+
+        let bad_cfg = t.path().join("config.toml");
+        std::fs::write(&bad_cfg, "not valid = [toml").unwrap();
+        let pins = load_persisted_pins_from(Some(&bad_cfg));
+        assert!(pins
+            .as_ref()
+            .is_err_and(|e| e.starts_with("cannot verify pins:")));
+
+        let mut plan = crate::Plan::scan(
+            Default::default(),
+            Some(&crate::ScanConfig {
+                root: t.path().into(),
+                aggressive: false,
+                older_than_days: None,
+                excludes: vec![],
+            }),
+        )
+        .review(DeleteMode::Permanent);
+        let results = plan.confirm(&plan.preview()).unwrap().run(
+            &false.into(),
+            pins.as_deref().map_err(String::as_str),
+            |_| unreachable!("trash mover should not be invoked when pins fail to load"),
+            None,
+        );
+        assert_eq!(results.len(), 1);
+        match &results[0].status {
+            CleanStatus::Skipped(reason) => assert!(
+                reason.starts_with("cannot verify pins:"),
+                "unexpected skip reason: {reason}"
+            ),
+            other => panic!("expected Skipped, got {other:?}"),
+        }
+        assert!(
+            artifact.exists(),
+            "target must not be deleted on pin load error"
+        );
     }
 }

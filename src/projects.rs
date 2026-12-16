@@ -1,16 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
 use crate::platform::{self, normalize_roots, path_starts_with_os};
-use crate::policy::{is_pinned_or_excluded, Recovery, Snapshot};
+use crate::policy::{check_git_tracked, is_pinned_or_excluded, GitGuardResult, Recovery, Snapshot};
 use crate::scanner::ArtifactKind;
-use crate::utils::{
-    dir_size, is_inactive, project_activity, run_command_capture_with_timeout, Activity,
-};
+use crate::utils::{dir_size, is_inactive, project_activity, Activity};
 use crate::{Action, CleanCategory, Plan, Target};
 
 const SKIP_MTIME_DIRS: &[&str] = &[
@@ -29,7 +28,6 @@ const SKIP_MTIME_DIRS: &[&str] = &[
 ];
 
 const PYTHON_MANIFESTS: &[&str] = &["pyproject.toml", "requirements.txt", "setup.py", "Pipfile"];
-const GIT_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectStack {
@@ -113,12 +111,6 @@ struct DiscoveredArtifact {
     path: PathBuf,
     kind: ArtifactKind,
     aggressive: bool,
-}
-
-enum GitGuardResult {
-    Untracked,
-    Tracked,
-    Unavailable,
 }
 
 fn has_regular_sibling(parent: &Path, name: &str, warnings: &mut Vec<String>) -> bool {
@@ -447,42 +439,43 @@ fn detect_node_workspace(project_root: &Path) -> Option<WorkspaceOwnership> {
     })
 }
 
-fn find_git_repo_root(path: &Path) -> Option<PathBuf> {
-    let start = path.parent()?;
-    for ancestor in start.ancestors() {
-        let dot_git = ancestor.join(".git");
-        if dot_git.symlink_metadata().is_ok() {
-            return Some(ancestor.to_path_buf());
-        }
-    }
-    None
-}
-
-fn check_git_tracked(artifact_path: &Path) -> GitGuardResult {
-    let Some(repo_root) = find_git_repo_root(artifact_path) else {
-        return GitGuardResult::Unavailable;
-    };
-    let Ok(rel) = artifact_path.strip_prefix(&repo_root) else {
-        return GitGuardResult::Unavailable;
-    };
-    let (Some(repo_str), Some(rel_str)) = (repo_root.to_str(), rel.to_str()) else {
-        return GitGuardResult::Unavailable;
-    };
-
-    match run_command_capture_with_timeout(
-        "git",
-        &["-C", repo_str, "ls-files", "-z", "--", rel_str],
-        GIT_CHECK_TIMEOUT,
-    ) {
-        Ok(stdout) => {
-            if stdout.is_empty() {
-                GitGuardResult::Untracked
-            } else {
-                GitGuardResult::Tracked
+/// Losslessly encodes raw `OsStr` path bytes into an injective UTF-8 identifier
+/// by escaping `%` as `%25` and invalid UTF-8 bytes as lowercase `%xx`.
+fn encode_artifact_id(path: &Path) -> String {
+    let mut bytes = path.as_os_str().as_encoded_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    while !bytes.is_empty() {
+        match std::str::from_utf8(bytes) {
+            Ok(valid) => {
+                for ch in valid.chars() {
+                    if ch == '%' {
+                        out.push_str("%25");
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                break;
+            }
+            Err(err) => {
+                let valid_up_to = err.valid_up_to();
+                let valid = std::str::from_utf8(&bytes[..valid_up_to])
+                    .expect("prefix up to valid_up_to is valid UTF-8");
+                for ch in valid.chars() {
+                    if ch == '%' {
+                        out.push_str("%25");
+                    } else {
+                        out.push(ch);
+                    }
+                }
+                let invalid_len = err.error_len().unwrap_or(bytes.len() - valid_up_to);
+                for &b in &bytes[valid_up_to..valid_up_to + invalid_len] {
+                    let _ = write!(&mut out, "%{b:02x}");
+                }
+                bytes = &bytes[valid_up_to + invalid_len..];
             }
         }
-        Err(_) => GitGuardResult::Unavailable,
     }
+    out
 }
 
 fn base_recovery(kind: ArtifactKind) -> Recovery {
@@ -591,9 +584,10 @@ pub fn explore_projects(
                 shared_workspace = true;
             }
 
-            let recovery = base_recovery(item.kind);
+            let mut recovery = base_recovery(item.kind);
             let mut eligible = true;
             let mut blocked_reason = None;
+            let mut git_guard = None;
 
             if pinned || is_pinned_or_excluded(&item.path, &options.pins, &options.excludes) {
                 eligible = false;
@@ -602,7 +596,9 @@ pub fn explore_projects(
                 item.kind,
                 ArtifactKind::Dist | ArtifactKind::Build | ArtifactKind::Next | ArtifactKind::Nuxt
             ) {
-                match check_git_tracked(&item.path) {
+                let guard = check_git_tracked(&item.path);
+                git_guard = Some(guard);
+                match guard {
                     GitGuardResult::Tracked => {
                         eligible = false;
                         blocked_reason = Some("contains git-tracked files".to_string());
@@ -635,6 +631,34 @@ pub fn explore_projects(
                 }
             }
 
+            if eligible {
+                let fallback_root = project_root.parent().unwrap_or(&project_root);
+                let scan_root = normalized_roots
+                    .iter()
+                    .find(|r| path_starts_with_os(&item.path, r))
+                    .map(PathBuf::as_path)
+                    .unwrap_or(fallback_root);
+                match Snapshot::project_with_git(
+                    &item.path,
+                    scan_root,
+                    &options.excludes,
+                    git_guard,
+                ) {
+                    Ok(snap) => {
+                        recovery = snap.risk();
+                        if !snap.selectable() {
+                            eligible = false;
+                            blocked_reason = Some(recovery.impact().to_string());
+                        }
+                    }
+                    Err(err) => {
+                        eligible = false;
+                        recovery = Recovery::Unknown;
+                        blocked_reason = Some(err);
+                    }
+                }
+            }
+
             let evidence = if let Some(ref ws) = shared {
                 ws.evidence.clone()
             } else {
@@ -649,7 +673,7 @@ pub fn explore_projects(
             };
 
             artifacts.push(ArtifactEntry {
-                id: item.path.display().to_string(),
+                id: encode_artifact_id(&item.path),
                 path: item.path,
                 kind: item.kind,
                 bytes,
@@ -1236,5 +1260,27 @@ mod tests {
         let json = serde_json::to_string(&report).unwrap();
         let roundtrip: ProjectExplorerReport = serde_json::from_str(&json).unwrap();
         assert_eq!(report, roundtrip);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn encode_artifact_id_distinguishes_non_utf8_and_literal_percent_paths() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let ff = Path::new(OsStr::from_bytes(b"/ws/proj-\xff/node_modules"));
+        let fe = Path::new(OsStr::from_bytes(b"/ws/proj-\xfe/node_modules"));
+        let lit = Path::new("/ws/proj-%ff/node_modules");
+
+        let id_ff = encode_artifact_id(ff);
+        let id_fe = encode_artifact_id(fe);
+        let id_lit = encode_artifact_id(lit);
+
+        assert_ne!(id_ff, id_fe);
+        assert_ne!(id_ff, id_lit);
+        assert_ne!(id_fe, id_lit);
+        assert_eq!(id_ff, "/ws/proj-%ff/node_modules");
+        assert_eq!(id_fe, "/ws/proj-%fe/node_modules");
+        assert_eq!(id_lit, "/ws/proj-%25ff/node_modules");
     }
 }

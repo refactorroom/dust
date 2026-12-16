@@ -341,15 +341,16 @@ mod windows_acceptance {
     #[test]
     fn windows_drive_alias_and_verbatim_dedup() {
         let tmp = TempDir::new().unwrap();
-        let proj = tmp.path().join("win-proj");
+        let ws = tmp.path().join("ws");
+        let proj = ws.join("win-proj");
         fs::create_dir_all(&proj).unwrap();
         fs::write(proj.join("package.json"), r#"{"name":"win-proj"}"#).unwrap();
         write_bytes(&proj.join("node_modules/pkg/index.js"), 1024);
 
-        let verbatim_root = PathBuf::from(format!(r"\\?\{}", tmp.path().display()));
+        let verbatim_root = PathBuf::from(format!(r"\\?\{}", ws.display()));
         let cancel = AtomicBool::new(false);
         let options = ProjectScanOptions {
-            roots: vec![tmp.path().to_path_buf(), verbatim_root],
+            roots: vec![ws.clone(), verbatim_root],
             aggressive: false,
             older_than_days: None,
             pins: Vec::new(),
@@ -362,8 +363,21 @@ mod windows_acceptance {
         assert_eq!(report.projects[0].total_bytes, 1024);
 
         if let Some((_guard, drive_root)) = try_mount_subst(tmp.path()) {
+            let bare_drive_options = ProjectScanOptions {
+                roots: vec![drive_root.clone()],
+                aggressive: false,
+                older_than_days: None,
+                pins: Vec::new(),
+                excludes: Vec::new(),
+                now: SystemTime::now() + Duration::from_secs(60),
+            };
+            assert!(
+                explore_projects(&bare_drive_options, &cancel).is_err(),
+                "bare drive root {drive_root:?} must stay blocked"
+            );
+
             let alias_options = ProjectScanOptions {
-                roots: vec![tmp.path().to_path_buf(), drive_root],
+                roots: vec![ws, drive_root.join("ws")],
                 aggressive: false,
                 older_than_days: None,
                 pins: Vec::new(),
@@ -554,6 +568,75 @@ mod linux_acceptance {
     }
 
     #[test]
+    fn linux_non_utf8_artifact_ids_are_distinct_and_independently_selectable() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("ws");
+
+        let non_utf8_ff = root.join(OsStr::from_bytes(b"proj-\xff"));
+        let non_utf8_fe = root.join(OsStr::from_bytes(b"proj-\xfe"));
+        for (proj, pkg) in [(&non_utf8_ff, "pkg-ff"), (&non_utf8_fe, "pkg-fe")] {
+            fs::create_dir_all(proj.join("node_modules/pkg")).unwrap();
+            fs::write(proj.join("package.json"), format!(r#"{{"name":"{pkg}"}}"#)).unwrap();
+            fs::write(
+                proj.join("node_modules/pkg/package.json"),
+                format!(r#"{{"name":"{pkg}-dep"}}"#),
+            )
+            .unwrap();
+            write_bytes(&proj.join("node_modules/pkg/index.js"), 128);
+        }
+
+        let options = ProjectScanOptions {
+            roots: vec![root],
+            aggressive: false,
+            older_than_days: None,
+            pins: Vec::new(),
+            excludes: Vec::new(),
+            now: SystemTime::now() + Duration::from_secs(60),
+        };
+        let report = explore_projects(&options, &AtomicBool::new(false)).unwrap();
+        assert_eq!(report.projects.len(), 2);
+
+        let ff_entry = report
+            .projects
+            .iter()
+            .find(|p| p.root == non_utf8_ff)
+            .expect("proj-\\xff should be discovered");
+        let fe_entry = report
+            .projects
+            .iter()
+            .find(|p| p.root == non_utf8_fe)
+            .expect("proj-\\xfe should be discovered");
+        let ff_art = &ff_entry.artifacts[0];
+        let fe_art = &fe_entry.artifacts[0];
+        assert!(ff_art.eligible);
+        assert!(fe_art.eligible);
+        assert_ne!(
+            ff_art.id, fe_art.id,
+            "non-UTF-8 sibling artifact IDs must not collide"
+        );
+
+        let fe_plan =
+            plan_from_project_artifacts(&report, std::slice::from_ref(&fe_art.id), &options);
+        assert_eq!(fe_plan.targets.len(), 1);
+        assert_eq!(
+            fe_plan.targets[0].reveal_path().as_deref(),
+            Some(non_utf8_fe.join("node_modules").as_path())
+        );
+        let mut fe_review = fe_plan.review(DeleteMode::Permanent);
+        fe_review.select(0, true, true).unwrap();
+        let preview = fe_review.preview();
+        assert_eq!(preview.count(), 1);
+
+        let ff_plan =
+            plan_from_project_artifacts(&report, std::slice::from_ref(&ff_art.id), &options);
+        assert_eq!(ff_plan.targets.len(), 1);
+        assert_eq!(
+            ff_plan.targets[0].reveal_path().as_deref(),
+            Some(non_utf8_ff.join("node_modules").as_path())
+        );
+    }
+
+    #[test]
     fn linux_can_reveal_false_when_display_and_wayland_unset() {
         let _guard = ENV_LOCK.lock().unwrap();
         let _restore_display = EnvRestore {
@@ -567,5 +650,102 @@ mod linux_acceptance {
         std::env::remove_var("DISPLAY");
         std::env::remove_var("WAYLAND_DISPLAY");
         assert!(!can_reveal_in_file_manager());
+    }
+}
+
+#[test]
+fn acceptance_eligible_items_always_build_selectable_preview() {
+    let tmp = TempDir::new().unwrap();
+    let ws = tmp.path().join("ws");
+
+    // 1. Unverified target/ (contains binary, not .rlib/.rmeta) -> blocked in explore_projects
+    let bin_rust = ws.join("bin-rust");
+    fs::create_dir_all(bin_rust.join("target/debug")).unwrap();
+    fs::write(bin_rust.join("Cargo.toml"), "[package]\nname=\"bin\"\n").unwrap();
+    write_bytes(&bin_rust.join("target/debug/app"), 256);
+
+    // 2. Python .venv + .turbo (aggressive) -> blocked with reason because Snapshot::project rejects
+    let py_proj = ws.join("py-app");
+    fs::create_dir_all(py_proj.join(".venv")).unwrap();
+    fs::write(py_proj.join("pyproject.toml"), "[project]\nname=\"py\"\n").unwrap();
+    write_bytes(&py_proj.join(".venv/pyvenv.cfg"), 64);
+
+    let turbo_proj = ws.join("turbo-app");
+    fs::create_dir_all(turbo_proj.join(".turbo")).unwrap();
+    fs::write(turbo_proj.join("package.json"), r#"{"name":"turbo"}"#).unwrap();
+    write_bytes(&turbo_proj.join(".turbo/cache.bin"), 64);
+
+    // 3. Verified target/ (.rlib) and verified node_modules/ (has package.json + index.js)
+    let ok_rust = ws.join("ok-rust");
+    fs::create_dir_all(ok_rust.join("target/debug")).unwrap();
+    fs::write(ok_rust.join("Cargo.toml"), "[package]\nname=\"ok\"\n").unwrap();
+    write_bytes(&ok_rust.join("target/debug/libok.rlib"), 128);
+
+    let ok_node = ws.join("ok-node");
+    fs::create_dir_all(ok_node.join("node_modules/pkg")).unwrap();
+    fs::write(ok_node.join("package.json"), r#"{"name":"ok-node"}"#).unwrap();
+    fs::write(
+        ok_node.join("node_modules/pkg/package.json"),
+        r#"{"name":"pkg"}"#,
+    )
+    .unwrap();
+    write_bytes(&ok_node.join("node_modules/pkg/index.js"), 128);
+
+    let options = ProjectScanOptions {
+        roots: vec![ws],
+        aggressive: true,
+        older_than_days: None,
+        pins: Vec::new(),
+        excludes: Vec::new(),
+        now: SystemTime::now() + Duration::from_secs(60),
+    };
+    let report = explore_projects(&options, &AtomicBool::new(false)).unwrap();
+
+    for proj in &report.projects {
+        for art in &proj.artifacts {
+            if art.eligible {
+                let plan =
+                    plan_from_project_artifacts(&report, std::slice::from_ref(&art.id), &options);
+                let mut review = plan.review(DeleteMode::Trash);
+                assert!(
+                    review.select(0, true, true).is_ok(),
+                    "eligible artifact {} must be selectable at preview time",
+                    art.path.display()
+                );
+                assert_eq!(review.preview().count(), 1);
+            } else {
+                assert!(
+                    art.blocked_reason.is_some(),
+                    "ineligible artifact {} must have blocked_reason",
+                    art.path.display()
+                );
+            }
+        }
+    }
+
+    let ok_rust_entry = report
+        .projects
+        .iter()
+        .find(|p| canonical(&p.root) == canonical(&ok_rust))
+        .unwrap();
+    assert!(ok_rust_entry.artifacts[0].eligible);
+
+    let ok_node_entry = report
+        .projects
+        .iter()
+        .find(|p| canonical(&p.root) == canonical(&ok_node))
+        .unwrap();
+    assert!(ok_node_entry.artifacts[0].eligible);
+
+    for blocked_name in ["bin-rust", "py-app", "turbo-app"] {
+        let entry = report
+            .projects
+            .iter()
+            .find(|p| p.name == blocked_name)
+            .unwrap();
+        assert!(
+            entry.artifacts.iter().all(|a| !a.eligible),
+            "{blocked_name} unverified artifact must be ineligible"
+        );
     }
 }

@@ -282,11 +282,13 @@ pub(crate) fn run_projects(cli: &Cli) -> anyhow::Result<()> {
                 let mut review = plan.review(DeleteMode::Trash);
                 let single = preview.ids.len() == 1;
                 for i in 0..review.items().len() {
-                    if review.items()[i].selectable() {
-                        review.select(i, true, single).map_err(anyhow::Error::msg)?;
-                    }
+                    review.select(i, true, single).map_err(anyhow::Error::msg)?;
                 }
                 let summary = review.preview();
+                anyhow::ensure!(
+                    summary.count() > 0,
+                    "No eligible artifacts available to review"
+                );
                 seq += 1;
                 let token = format!("{session:x}.{seq}");
                 send(json!({

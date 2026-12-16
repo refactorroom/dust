@@ -13,6 +13,18 @@ fn create_home_tempdir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+fn isolated_home_command(home: &std::path::Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_dust"));
+    cmd.env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("LOCALAPPDATA", home.join("AppData/Local"))
+        .env("DUST_HISTORY_FILE", home.join("history.jsonl"));
+    cmd
+}
+
 #[test]
 fn cli_projects_dry_run_prints_table_and_preserves_artifacts() {
     let tmp = create_home_tempdir();
@@ -863,15 +875,7 @@ fn projects_subcommands_scan_list_pin_and_clean_respect_policy() {
     std::fs::write(proj_c.join("node_modules/pkg/index.js"), vec![0u8; 2048]).unwrap();
 
     let home = tmp.path().canonicalize().unwrap();
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_dust"))
-            .env("HOME", &home)
-            .env("USERPROFILE", &home)
-            .env("DUST_HISTORY_FILE", home.join("history.jsonl"))
-            .args(args)
-            .output()
-            .unwrap()
-    };
+    let run = |args: &[&str]| isolated_home_command(&home).args(args).output().unwrap();
 
     // 1. Scan multiple roots including a nested root -> deduplicates nested root.
     let scan_out = run(&[
@@ -985,7 +989,7 @@ fn projects_subcommands_scan_list_pin_and_clean_respect_policy() {
     assert!(!proj_a.join("target").exists());
     assert!(proj_b.join("target/debug/b.rlib").exists());
 
-    // 6. Unpin proj_b -> removes pin.
+    // 6. Unpin proj_b, then test relative pin/unpin across working directories.
     let unpin_out = run(&[
         "projects",
         "unpin",
@@ -998,6 +1002,68 @@ fn projects_subcommands_scan_list_pin_and_clean_respect_policy() {
         "stderr: {}",
         String::from_utf8_lossy(&unpin_out.stderr)
     );
+
+    let rel_pin_out = isolated_home_command(&home)
+        .current_dir(&proj_b)
+        .args(["projects", "pin", ".", "--config", cfg.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        rel_pin_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&rel_pin_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&rel_pin_out.stdout).contains("Pinned"));
+
+    let check_rel_pin = isolated_home_command(&home)
+        .current_dir(&root2)
+        .args([
+            "projects",
+            "list",
+            root1.to_str().unwrap(),
+            "--search",
+            "beta",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(check_rel_pin.status.success());
+    let check_rel_json: serde_json::Value = serde_json::from_slice(&check_rel_pin.stdout).unwrap();
+    assert_eq!(check_rel_json["projects"][0]["pinned"], true);
+
+    let rel_unpin_out = isolated_home_command(&home)
+        .current_dir(&proj_b)
+        .args(["projects", "unpin", ".", "--config", cfg.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        rel_unpin_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&rel_unpin_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&rel_unpin_out.stdout).contains("Unpinned"));
+
+    // Verify proj_b is no longer pinned when scanned from an unrelated cwd.
+    let post_unpin_list = isolated_home_command(&home)
+        .current_dir(&root2)
+        .args([
+            "projects",
+            "list",
+            root1.to_str().unwrap(),
+            "--search",
+            "beta",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(post_unpin_list.status.success());
+    let post_unpin_json: serde_json::Value =
+        serde_json::from_slice(&post_unpin_list.stdout).unwrap();
+    assert_eq!(post_unpin_json["projects"][0]["pinned"], false);
 
     // 7. Legacy `dust --projects <root> --older-than 30 -n` still works identically.
     let legacy_out = run(&[
@@ -1037,6 +1103,9 @@ fn desktop_projects_session_scans_pins_and_trashes_with_review_token() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env_clear()
         .env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("DUST_HISTORY_FILE", home.join("history.jsonl"))
         .env("PATH", "")
         .args(["--desktop-projects"])
         .stdin(Stdio::piped())
@@ -1153,6 +1222,9 @@ fn desktop_projects_session_scans_pins_and_trashes_with_review_token() {
     let mut legacy = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env_clear()
         .env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("DUST_HISTORY_FILE", home.join("history.jsonl"))
         .env("PATH", "")
         .args(["--desktop", "--permanent", "--yes"])
         .stdin(Stdio::piped())
@@ -1169,4 +1241,60 @@ fn desktop_projects_session_scans_pins_and_trashes_with_review_token() {
     assert_eq!(legacy_rows[0]["name"], "Rust Cargo Cache / index");
     drop(legacy.stdin.take());
     assert!(legacy.wait().unwrap().success());
+
+    // 5. Reject previewing a pinned/ineligible artifact without issuing a 0-item token.
+    let mut reject_child = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("DUST_HISTORY_FILE", home.join("history.jsonl"))
+        .env("PATH", "")
+        .args(["--desktop-projects"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reject_reader = BufReader::new(reject_child.stdout.take().unwrap());
+    let reject_in = reject_child.stdin.as_mut().unwrap();
+    writeln!(
+        reject_in,
+        "{}",
+        serde_json::json!({
+            "scan": {
+                "roots": [workspace],
+                "aggressive": false,
+                "older_than_days": null
+            }
+        })
+    )
+    .unwrap();
+    let mut scan_line = String::new();
+    reject_reader.read_line(&mut scan_line).unwrap();
+    let scan_val: serde_json::Value = serde_json::from_str(&scan_line).unwrap();
+    let beta_art_id = scan_val["projects"][0]["artifacts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    writeln!(
+        reject_in,
+        "{}",
+        serde_json::json!({
+            "preview": {
+                "ids": [beta_art_id],
+                "mode": "trash"
+            }
+        })
+    )
+    .unwrap();
+    drop(reject_child.stdin.take());
+    let mut preview_line = String::new();
+    reject_reader.read_line(&mut preview_line).unwrap();
+    assert!(
+        preview_line.is_empty(),
+        "blocked artifact preview must not issue a token, got: {preview_line}"
+    );
+    let reject_status = reject_child.wait().unwrap();
+    assert!(!reject_status.success());
 }
