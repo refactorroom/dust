@@ -125,12 +125,17 @@ dust --tui --projects ~/Workspaces --aggressive --dry-run
 | --- | --- |
 | `↑` / `↓` or `k` / `j` | Move through targets or scroll the summary |
 | `Space` | Toggle the highlighted item |
-| `a` | Select all or clear the selection |
+| `a` | Select all or clear the selection (scoped to visible rows when filtered) |
+| `/` | Filter targets live by name or category (`Enter` keeps filter, `Esc` clears) |
+| `s` | Cycle sort order (`Size`, `Name`, `Category`) |
+| `o` | Reveal the highlighted target in Finder / Explorer / file manager |
 | `t` | Switch between Trash / Recycle Bin and permanent deletion |
 | `d` | Toggle dry run |
 | `Enter` | Open the confirmation dialog |
 | `Enter` / `y` or `Esc` / `n` | Confirm or return to the checklist |
 | `q` / `Esc` | Exit from the checklist or summary |
+
+The checklist footer also previews your estimated free disk space before and after cleaning the currently selected targets.
 
 ## Command line
 
@@ -154,6 +159,29 @@ dust --projects ~/Workspaces --older-than 30 --trash
 ```
 
 The age filter uses the latest modification time in each project, skipping `.git` and build or dependency directories. It applies only to project artifacts. Use `--yes` (`-y`) to skip the CLI confirmation in scripts.
+
+### Scripting, History, and Scheduled Runs
+
+Use `--json` for machine-readable output (no ANSI colors, no spinner, no prompts). Destructive JSON runs require `--yes` (or `--dry-run` for previews):
+
+```sh
+dust --all --dry-run --json
+dust --projects ~/Workspaces --older-than 30 --trash --yes --json
+```
+
+Real (non-dry-run) cleanups automatically append a summary record to your local history log (`history.jsonl` under your OS local data directory). Inspect cumulative savings and recent runs with `--history` (optionally paired with `--json`):
+
+```sh
+dust --history
+dust --history --json
+```
+
+Generate a dry-run-by-default OS schedule template (`launchd` plist on macOS, `systemd` user service + timer on Linux, or Task Scheduler PowerShell script on Windows):
+
+```sh
+dust --print-schedule daily
+dust --print-schedule weekly
+```
 
 ## What dust scans
 

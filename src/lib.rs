@@ -13,15 +13,25 @@
 
 mod cleaners;
 mod config;
+mod history;
 mod measure;
 mod platform;
 mod query;
+mod schedule;
 pub use config::{
     default_config_path, default_config_template, expand_tilde, load_config_from, ConfigError,
     CustomCacheConfig, DefaultsConfig, DustConfig,
 };
+pub use history::{
+    append_history, build_history_entry, default_history_path, read_history,
+    record_cleanup_history, summarize_history, HistoryEntry, HistorySummary,
+};
 pub use measure::{ScanReport, ScanRow, Scope};
 pub use platform::reveal_in_file_manager;
+pub use schedule::{
+    render_current_os_schedule, render_linux_systemd, render_macos_launchd,
+    render_windows_task_scheduler, ScheduleCadence,
+};
 mod providers;
 pub use providers::{ScanRequest, PROVIDERS};
 mod scanner;

@@ -2,11 +2,11 @@ use std::collections::HashSet;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 
-use dust::{Caches, CleanStatus, DeleteMode, DustConfig, Plan, ScanConfig};
+use dust::{Caches, CleanStatus, DeleteMode, DustConfig, Plan, ScanConfig, ScheduleCadence};
 
 use crate::ui;
 
@@ -105,6 +105,14 @@ pub struct Cli {
     /// Write a starter config.toml template and exit (refuses to overwrite existing files)
     #[arg(long)]
     pub init_config: bool,
+
+    /// Show cumulative cleanup savings history and recent runs, then exit
+    #[arg(long)]
+    pub history: bool,
+
+    /// Print an OS-native scheduled cleanup template (daily or weekly, dry-run by default) and exit
+    #[arg(long, value_enum, value_name = "CADENCE", ignore_case = true)]
+    pub print_schedule: Option<ScheduleCadence>,
 }
 
 impl Cli {
@@ -198,6 +206,9 @@ impl Cli {
 
     /// Returns true when the interactive TUI should be launched.
     pub fn should_launch_tui(&self) -> bool {
+        if self.history || self.print_schedule.is_some() || self.init_config {
+            return false;
+        }
         self.tui || (!self.json && !self.has_any_cleaner_flag() && self.projects.is_none())
     }
 
@@ -324,6 +335,8 @@ pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
     let mut results = plan.skipped;
     results.extend(plan.targets.iter().map(|target| target.execute(mode)));
 
+    dust::record_cleanup_history(mode, &results);
+
     let total_bytes: u64 = results
         .iter()
         .filter(|r| matches!(r.status, CleanStatus::Freed | CleanStatus::DryRun))
@@ -343,6 +356,23 @@ pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
         );
     }
 
+    Ok(())
+}
+
+pub(crate) fn run_history(json: bool) -> anyhow::Result<()> {
+    let entries = dust::default_history_path()
+        .map(|path| dust::read_history(&path))
+        .unwrap_or_default();
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let summary = dust::summarize_history(&entries, now_unix);
+
+    if json {
+        println!("{}", ui::render_history_json(&entries, &summary)?);
+    } else {
+        println!("{}", ui::render_history_report(&entries, &summary));
+    }
     Ok(())
 }
 
@@ -529,5 +559,25 @@ mod tests {
 
         assert!(Cli::try_parse_from(["dust", "--tui", "--json"]).is_err());
         assert!(Cli::try_parse_from(["dust", "--desktop", "--json"]).is_err());
+    }
+
+    #[test]
+    fn history_and_print_schedule_flags_never_launch_tui() {
+        let history = Cli::try_parse_from(["dust", "--history"]).unwrap();
+        assert!(history.history);
+        assert!(!history.should_launch_tui());
+
+        let history_json = Cli::try_parse_from(["dust", "--history", "--json"]).unwrap();
+        assert!(history_json.history);
+        assert!(history_json.json);
+        assert!(!history_json.should_launch_tui());
+
+        let daily = Cli::try_parse_from(["dust", "--print-schedule", "daily"]).unwrap();
+        assert_eq!(daily.print_schedule, Some(ScheduleCadence::Daily));
+        assert!(!daily.should_launch_tui());
+
+        let weekly = Cli::try_parse_from(["dust", "--print-schedule", "WEEKLY"]).unwrap();
+        assert_eq!(weekly.print_schedule, Some(ScheduleCadence::Weekly));
+        assert!(!weekly.should_launch_tui());
     }
 }

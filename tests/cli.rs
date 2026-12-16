@@ -624,3 +624,121 @@ fn cli_json_without_targets_fails_cleanly_without_launching_tui() {
         );
     }
 }
+
+#[test]
+fn cli_history_ignores_dry_run_and_records_real_cleanups() {
+    let tmp = create_home_tempdir();
+    let proj = tmp.path().join("demo");
+    std::fs::create_dir_all(proj.join("target")).unwrap();
+    std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
+    std::fs::write(proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_dust"))
+            .env("HOME", tmp.path())
+            .env("USERPROFILE", tmp.path())
+            .env("XDG_DATA_HOME", tmp.path().join(".local/share"))
+            .env("LOCALAPPDATA", tmp.path().join("AppData/Local"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // Fresh home has empty history.
+    let initial = run(&["--history"]);
+    assert!(
+        initial.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&initial.stderr)
+    );
+    let initial_stdout = String::from_utf8_lossy(&initial.stdout);
+    assert!(
+        initial_stdout.contains("No cleanup runs recorded yet."),
+        "stdout:\n{initial_stdout}"
+    );
+
+    // Dry-run must NOT record history.
+    let dry = run(&["--projects", tmp.path().to_str().unwrap(), "--dry-run"]);
+    assert!(dry.status.success());
+
+    let after_dry = run(&["--history", "--json"]);
+    assert!(after_dry.status.success());
+    let dry_json: serde_json::Value = serde_json::from_slice(&after_dry.stdout).unwrap();
+    assert_eq!(dry_json["run_count"], 0);
+    assert_eq!(dry_json["total_bytes"], 0);
+
+    // Real cleanup records history.
+    let real = run(&["--projects", tmp.path().to_str().unwrap(), "--yes"]);
+    assert!(
+        real.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&real.stderr)
+    );
+
+    let after_real_text = run(&["--history"]);
+    assert!(after_real_text.status.success());
+    let text_stdout = String::from_utf8_lossy(&after_real_text.stdout);
+    assert!(
+        text_stdout.contains("Total reclaimed: 4 KiB"),
+        "stdout:\n{text_stdout}"
+    );
+    assert!(
+        text_stdout.contains("Cleanup runs:    1"),
+        "stdout:\n{text_stdout}"
+    );
+    assert!(text_stdout.contains("permanent"), "stdout:\n{text_stdout}");
+
+    let after_real_json = run(&["--history", "--json"]);
+    assert!(after_real_json.status.success());
+    let real_json: serde_json::Value = serde_json::from_slice(&after_real_json.stdout).unwrap();
+    assert_eq!(real_json["run_count"], 1);
+    assert_eq!(real_json["total_bytes"], 4096);
+    assert_eq!(real_json["last_30_days_bytes"], 4096);
+    let entries = real_json["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["mode"], "permanent");
+    assert_eq!(entries[0]["reclaimed_bytes"], 4096);
+    assert_eq!(entries[0]["items_cleaned"], 1);
+}
+
+#[test]
+fn cli_print_schedule_outputs_current_os_dry_run_template() {
+    let tmp = create_home_tempdir();
+    for cadence in ["daily", "weekly"] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dust"))
+            .env("HOME", tmp.path())
+            .env("USERPROFILE", tmp.path())
+            .args(["--print-schedule", cadence])
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "cadence {cadence} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("--all"), "stdout:\n{stdout}");
+        assert!(stdout.contains("--dry-run"), "stdout:\n{stdout}");
+        #[cfg(target_os = "macos")]
+        {
+            assert!(
+                stdout.contains("<plist version=\"1.0\">"),
+                "stdout:\n{stdout}"
+            );
+            if cadence == "weekly" {
+                assert!(stdout.contains("<key>Weekday</key>"), "stdout:\n{stdout}");
+            }
+        }
+        #[cfg(target_os = "linux")]
+        assert!(
+            stdout.contains(&format!("OnCalendar={cadence}")),
+            "stdout:\n{stdout}"
+        );
+        #[cfg(target_os = "windows")]
+        assert!(
+            stdout.contains("Register-ScheduledTask"),
+            "stdout:\n{stdout}"
+        );
+    }
+}

@@ -18,6 +18,17 @@ fn main() -> anyhow::Result<()> {
         println!("Created config file at {}", path.display());
         return Ok(());
     }
+    if let Some(cadence) = cli.print_schedule {
+        let bin_path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.to_str().map(str::to_owned))
+            .unwrap_or_else(|| "dust".to_string());
+        print!("{}", dust::render_current_os_schedule(cadence, &bin_path));
+        return Ok(());
+    }
+    if cli.history {
+        return cli::run_history(cli.json);
+    }
     if cli.macos && !cfg!(target_os = "macos") {
         anyhow::bail!("--macos is unsupported on this host");
     }

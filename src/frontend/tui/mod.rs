@@ -506,6 +506,7 @@ pub(super) fn run_tui(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
         if let Some(rx) = &progress_rx {
             if app.poll_progress(rx) {
                 progress_rx = None;
+                dust::record_cleanup_history(app.mode, &app.results);
             }
         }
 

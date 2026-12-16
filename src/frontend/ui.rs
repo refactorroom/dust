@@ -8,8 +8,7 @@ use comfy_table::{Cell, CellAlignment, Table};
 use indicatif::{ProgressBar, ProgressStyle};
 use serde::Serialize;
 
-use dust::DeleteMode;
-use dust::{CleanResult, CleanStatus};
+use dust::{CleanResult, CleanStatus, DeleteMode, HistoryEntry, HistorySummary};
 
 /// Formats a byte count using binary IEC units (KiB, MiB, GiB).
 pub fn format_bytes(bytes: u64) -> String {
@@ -104,6 +103,79 @@ pub fn render_json_report(
         elapsed_secs: elapsed.as_secs_f64(),
         results: results.to_vec(),
     };
+    Ok(serde_json::to_string_pretty(&report)?)
+}
+
+/// Machine-readable JSON report emitted for `--history --json`.
+#[derive(Debug, Serialize)]
+struct HistoryJsonReport<'a> {
+    #[serde(flatten)]
+    summary: &'a HistorySummary,
+    entries: &'a [HistoryEntry],
+}
+
+/// Formats a Unix timestamp (seconds since 1970-01-01 00:00:00 UTC) as `YYYY-MM-DD HH:MM UTC`.
+pub fn format_unix_utc(timestamp_unix: u64) -> String {
+    let days_since_epoch = (timestamp_unix / 86_400) as i64;
+    let secs_of_day = timestamp_unix % 86_400;
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+
+    // Howard Hinnant's civil_from_days algorithm.
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
+/// Renders a human-readable cleanup history summary and recent runs table.
+pub fn render_history_report(entries: &[HistoryEntry], summary: &HistorySummary) -> String {
+    let mut out = format!(
+        "Total reclaimed: {}\nLast 30 days:    {}\nCleanup runs:    {}",
+        format_bytes(summary.total_bytes),
+        format_bytes(summary.last_30_days_bytes),
+        summary.run_count,
+    );
+
+    if entries.is_empty() {
+        out.push_str("\n\nNo cleanup runs recorded yet.");
+        return out;
+    }
+
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_FULL)
+        .apply_modifier(UTF8_ROUND_CORNERS);
+    table.set_header(["Date (UTC)", "Mode", "Items", "Reclaimed"]);
+
+    for entry in entries.iter().rev().take(10) {
+        table.add_row(vec![
+            Cell::new(format_unix_utc(entry.timestamp_unix)),
+            Cell::new(&entry.mode),
+            Cell::new(entry.items_cleaned).set_alignment(CellAlignment::Right),
+            Cell::new(format_bytes(entry.reclaimed_bytes)).set_alignment(CellAlignment::Right),
+        ]);
+    }
+
+    out.push_str("\n\nRecent runs:\n");
+    out.push_str(&table.to_string());
+    out
+}
+
+/// Serializes cleanup history summary and entries as pretty-printed JSON.
+pub fn render_history_json(
+    entries: &[HistoryEntry],
+    summary: &HistorySummary,
+) -> anyhow::Result<String> {
+    let report = HistoryJsonReport { summary, entries };
     Ok(serde_json::to_string_pretty(&report)?)
 }
 
@@ -282,5 +354,44 @@ mod tests {
         let perm_parsed: serde_json::Value = serde_json::from_str(&perm_json).unwrap();
         assert_eq!(perm_parsed["mode"], "permanent");
         assert_eq!(perm_parsed["dry_run"], false);
+    }
+
+    #[test]
+    fn format_unix_utc_formats_known_timestamps() {
+        assert_eq!(format_unix_utc(0), "1970-01-01 00:00 UTC");
+        assert_eq!(format_unix_utc(1_700_000_000), "2023-11-14 22:13 UTC");
+    }
+
+    #[test]
+    fn render_history_report_and_json_cover_empty_and_populated_cases() {
+        let empty_summary = HistorySummary::default();
+        let empty_report = render_history_report(&[], &empty_summary);
+        assert!(empty_report.contains("Total reclaimed: 0 B"));
+        assert!(empty_report.contains("Last 30 days:    0 B"));
+        assert!(empty_report.contains("Cleanup runs:    0"));
+        assert!(empty_report.contains("No cleanup runs recorded yet."));
+
+        let entries = vec![HistoryEntry {
+            timestamp_unix: 1_700_000_000,
+            mode: "trash".to_string(),
+            reclaimed_bytes: 2048,
+            items_cleaned: 3,
+        }];
+        let summary = HistorySummary {
+            total_bytes: 2048,
+            last_30_days_bytes: 2048,
+            run_count: 1,
+        };
+        let report = render_history_report(&entries, &summary);
+        assert!(report.contains("2 KiB"));
+        assert!(report.contains("2023-11-14 22:13 UTC"));
+        assert!(report.contains("trash"));
+
+        let json = render_history_json(&entries, &summary).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["total_bytes"], 2048);
+        assert_eq!(parsed["last_30_days_bytes"], 2048);
+        assert_eq!(parsed["run_count"], 1);
+        assert_eq!(parsed["entries"].as_array().unwrap().len(), 1);
     }
 }
