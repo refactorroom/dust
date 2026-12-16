@@ -88,6 +88,34 @@ cargo build --locked --release
 cargo install --path .
 ```
 
+### Experimental WSL 2 commands on Windows
+
+[Windows acceptance checks](docs/releases/windows-wsl-checks.md) remain unverified. WSL support is pending validation on a disposable two-distribution host. Native commands, including `--all` and generated schedules, leave WSL alone.
+
+Extract the complete Windows release zip and keep the `helpers` directory beside `dust.exe`. Source builds and `cargo install` do not include the bundle. In PowerShell, choose one distribution by its listed name.
+
+```powershell
+.\dust.exe wsl list
+.\dust.exe wsl setup --distro "Ubuntu"
+```
+
+Setup asks for permission to inspect and potentially start the distribution. It then shows the version, default Linux user and destination before asking to install or update `~/.local/lib/dust/dust`. Declining leaves the helper unchanged. Setup requires a non-root user, a GNU/Linux distribution on x86_64 or aarch64 and a user-owned home on the distribution’s root filesystem. It rejects symlinks, mounted destinations and unrelated existing binaries.
+
+Run setup separately for each distribution and repeat after upgrading Dust. Scans and dry runs never install or update a helper.
+
+After setup, repeat `--distro` to include multiple distributions alongside Windows. An interactive scan asks for permission to start each selected distribution if needed. A noninteractive scan skips stopped distributions. Review requires an interactive terminal.
+
+```powershell
+.\dust.exe wsl scan --distro Ubuntu --distro Debian --json
+.\dust.exe wsl review --distro Ubuntu --dry-run
+.\dust.exe wsl review --distro Ubuntu --distro Debian
+.\dust.exe wsl history --json
+```
+
+Review starts with all rows clear. Enter a displayed `group.id` to toggle a row, then `preview` to inspect the full selection. Expensive rows require individual selection. Dry runs finish at preview. For a live review, confirm only the intended rows with `MOVE TO TRASH`. Linux Trash stays within the selected distribution. A failed Trash move never falls back to deletion. The separate `permanent` mode requires `DELETE PERMANENTLY` after an irreversible deletion warning.
+
+WSL inspection covers eligible local Go, Cargo, Node and Python caches. Project traversal and unattended cleanup are excluded. Check history for attempted actions and logical bytes. A move to Trash makes no promise of Windows disk savings. If an outcome is uncertain, inspect the files and history before any new review.
+
 ## Read-only inspection
 
 Run `dust scan` for a plain report of all supported global scan providers. Use the binary in `target/release` after a source build. Nothing in the report can be cleaned from this command.

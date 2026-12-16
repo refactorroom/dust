@@ -1,5 +1,7 @@
 //! Interactive state, terminal lifecycle and worker coordination.
 
+#[cfg(any(windows, test))]
+pub(crate) mod environments;
 mod render;
 
 use std::io::{self, Stdout};

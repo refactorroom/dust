@@ -44,6 +44,8 @@ pub use providers::{ScanRequest, PROVIDERS};
 mod scanner;
 mod utils;
 mod walk;
+#[cfg(target_os = "linux")]
+mod wsl_scope;
 
 pub use cleaners::{CleanCategory, CleanResult, CleanStatus};
 use cleaners::{Cleaner, CustomCacheCleaner};
@@ -110,6 +112,7 @@ pub struct Target {
     category: CleanCategory,
     size: u64,
     action: Action,
+    wsl_row: Option<usize>,
     snapshot: Result<policy::Snapshot, String>,
 }
 
@@ -175,6 +178,7 @@ impl Plan {
                     match cleaner.probe() {
                         Ok(size) => {
                             plan.targets.push(Target {
+                                wsl_row: None,
                                 label: cleaner.name().to_owned(),
                                 category: cleaner.category(),
                                 size,
@@ -230,6 +234,7 @@ impl Plan {
                         .to_string()
                 };
                 plan.targets.push(Target {
+                    wsl_row: None,
                     label,
                     category: CleanCategory::Project,
                     size: artifact.size,

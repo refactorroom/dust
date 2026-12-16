@@ -8,16 +8,30 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+type Observer<'a> = &'a mut dyn FnMut(&CleanResult, u64);
+
 impl ConfirmedPlan {
     pub fn execute(self, cancel: &AtomicBool) -> Vec<CleanResult> {
-        self.run(cancel, crate::recycle::move_item)
+        self.run(cancel, crate::recycle::move_item, None)
+    }
+
+    /// Streams each result with the unique logical bytes processed so far by that
+    /// item. A move contributes logical bytes but no reclaimed bytes.
+    #[doc(hidden)]
+    pub fn execute_observed(
+        self,
+        cancel: &AtomicBool,
+        mut observer: impl FnMut(&CleanResult, u64),
+    ) {
+        self.run(cancel, crate::recycle::move_item, Some(&mut observer));
     }
     fn run(
         self,
         cancel: &AtomicBool,
         mut trash: impl FnMut(&Snapshot) -> io::Result<String>,
+        mut observer: Option<Observer<'_>>,
     ) -> Vec<CleanResult> {
-        let mut deleted = std::collections::HashSet::new();
+        let mut processed = std::collections::HashSet::new();
         self.0
             .items()
             .map(|t| {
@@ -28,11 +42,13 @@ impl ConfirmedPlan {
                     CleanStatus::Cancelled
                 } else if !s.valid() {
                     CleanStatus::Skipped("identity, ownership, evidence or contents changed".into())
+                } else if stopped() {
+                    CleanStatus::Cancelled
                 } else {
                     let result = match self.0.mode() {
                         DeleteMode::Trash => trash(s).map(CleanStatus::Moved),
                         DeleteMode::Permanent => delete(s, stopped, |item| {
-                            if !item.dir && deleted.insert(item.id) {
+                            if !item.dir && processed.insert(item.id) {
                                 bytes += item.len;
                             }
                         })
@@ -51,12 +67,25 @@ impl ConfirmedPlan {
                         }
                     })
                 };
-                CleanResult {
+                let result = CleanResult {
                     target: s.path.display().to_string(),
                     category: t.category(),
                     status,
                     bytes,
+                };
+                if let Some(notify) = observer.as_mut() {
+                    let logical_bytes = if matches!(result.status, CleanStatus::Moved(_)) {
+                        s.entries
+                            .values()
+                            .filter(|e| !e.dir && processed.insert(e.id))
+                            .map(|e| e.len)
+                            .sum()
+                    } else {
+                        result.bytes
+                    };
+                    notify(&result, logical_bytes);
                 }
+                result
             })
             .collect()
     }
@@ -79,7 +108,8 @@ fn delete(
             } else {
                 base.join(rel)
             };
-            let current = policy::stamp(&path)?;
+            s.check_local(&path)?;
+            let current = s.entry_stamp(&path)?;
             if current.id != expected.id
                 || current.dir != expected.dir
                 || (!current.dir && current != *expected)
@@ -103,12 +133,15 @@ fn delete(
         // Claim the name atomically in a private sibling. Never let TempDir
         // recursively remove a swapped-in tree, even on unwind or failure.
         let parent = s.path.parent().unwrap();
+        s.check_local(parent)?;
         let stage = tempfile::Builder::new()
             .prefix(".dust-")
             .tempdir_in(parent)?
             .keep();
         let claimed = stage.join("reviewed");
         let result = (|| {
+            s.check_local(&stage)?;
+            s.check_local(&s.path)?;
             if policy::parents(&s.path)? != s.ancestors {
                 return Err(io::Error::other("parent changed"));
             }
@@ -234,13 +267,19 @@ mod tests {
         )
         .review(DeleteMode::Trash);
         let moved = t.path().join("moved");
-        let results = p.confirm(&p.preview()).unwrap().run(&false.into(), |s| {
-            if moved.exists() {
-                return Err(io::Error::other("backend unavailable"));
-            }
-            std::fs::rename(&s.path, &moved)?;
-            Ok(String::new())
-        });
+        let mut progress = vec![];
+        let results = p.confirm(&p.preview()).unwrap().run(
+            &false.into(),
+            |s| {
+                if moved.exists() {
+                    return Err(io::Error::other("backend unavailable"));
+                }
+                std::fs::rename(&s.path, &moved)?;
+                Ok(String::new())
+            },
+            Some(&mut |_, bytes| progress.push(bytes)),
+        );
+        assert_eq!(progress, [6, 0]);
         assert!(matches!(results[0].status, CleanStatus::Moved(_)));
         assert!(matches!(results[1].status, CleanStatus::Error(_)));
         assert!(Path::new(&results[1].target).exists());

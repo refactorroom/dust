@@ -101,15 +101,22 @@ fn brew_go(launcher: &Path, prefix: &Path, cwd: &Path, project: Option<&Path>) -
 fn tool_path(
     program: &str,
     project: Option<&Path>,
+    guard: crate::walk::Guard<'_>,
 ) -> Result<(PathBuf, std::ffi::OsString), String> {
     let start = env::current_dir().map_err(|e| e.to_string())?;
     if !crate::platform::local_path(&start) {
         return Err("network working directory".into());
     }
+    if let Some(check) = guard {
+        check(&start).map_err(|e| e.to_string())?;
+    }
     let cwd = start.canonicalize().map_err(|e| e.to_string())?;
     let home = dirs::home_dir().and_then(|p| p.canonicalize().ok());
     let trusted = |dir: &Path| {
-        if crate::platform::validate_root(dir).is_err() || project_tree(dir, project) {
+        if guard.is_some_and(|check| check(dir).is_err())
+            || crate::platform::validate_root(dir).is_err()
+            || project_tree(dir, project)
+        {
             return false;
         }
         let Ok(real) = dir.canonicalize() else {
@@ -129,6 +136,17 @@ fn tool_path(
         .zip(&trusted_dirs)
         .find_map(|(dir, trusted_dir)| {
             let p = dir.join(format!("{program}{}", env::consts::EXE_SUFFIX));
+            #[cfg(target_os = "linux")]
+            let p = if let Some(check) = guard {
+                if !*trusted_dir {
+                    return None;
+                }
+                let resolved = crate::wsl_scope::launcher(&p).ok()?;
+                check(&resolved).ok()?;
+                resolved
+            } else {
+                p
+            };
             if *trusted_dir
                 && crate::platform::validate_root(&p).is_ok()
                 && crate::platform::is_executable_file(&p)
@@ -170,8 +188,21 @@ pub(crate) fn query(
     project: Option<&Path>,
     cancel: &AtomicBool,
 ) -> Result<String, String> {
-    let (exe, path) = tool_path(program, project)?;
+    query_guarded(program, args, project, cancel, None)
+}
+
+pub(crate) fn query_guarded(
+    program: &str,
+    args: &[&str],
+    project: Option<&Path>,
+    cancel: &AtomicBool,
+    guard: crate::walk::Guard<'_>,
+) -> Result<String, String> {
+    let (exe, path) = tool_path(program, project, guard)?;
     let temp = env::temp_dir();
+    if let Some(check) = guard {
+        check(&temp).map_err(|e| e.to_string())?;
+    }
     crate::platform::validate_root(&temp)?;
     let base = temp.canonicalize().map_err(|e| e.to_string())?;
     if project_tree(&base, project) {
@@ -179,6 +210,11 @@ pub(crate) fn query(
     }
     let cwd = tempfile::tempdir_in(base).map_err(|e| e.to_string())?;
     let mut cmd = Command::new(exe);
+    if guard.is_some() {
+        for key in ["TMPDIR", "TMP", "TEMP"] {
+            cmd.env(key, cwd.path());
+        }
+    }
     cmd.args(args)
         .current_dir(cwd.path())
         .env("PATH", path)

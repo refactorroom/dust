@@ -158,11 +158,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Bundle Linux helpers in Windows release
+        run: bash .github/scripts/package-wsl.sh
 
       - name: Generate SHA256 checksums
         working-directory: release-assets

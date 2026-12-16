@@ -377,6 +377,10 @@ mod tests {
             mode: "trash".to_string(),
             reclaimed_bytes: 2048,
             items_cleaned: 3,
+            environment: None,
+            status: None,
+            logical_bytes: None,
+            run_complete: None,
         }];
         let summary = HistorySummary {
             total_bytes: 2048,

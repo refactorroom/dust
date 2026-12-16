@@ -723,6 +723,7 @@ fn cli_print_schedule_outputs_current_os_dry_run_template() {
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("--all"), "stdout:\n{stdout}");
+        assert!(!stdout.contains(" wsl "), "stdout:\n{stdout}");
         assert!(stdout.contains("--dry-run"), "stdout:\n{stdout}");
         #[cfg(target_os = "macos")]
         {

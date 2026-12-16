@@ -463,12 +463,14 @@ pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
 }
 
 pub(crate) fn run_history(json: bool) -> anyhow::Result<()> {
-    let entries = dust::default_history_path()
+    let mut entries = dust::default_history_path()
         .map(|path| dust::read_history(&path))
         .unwrap_or_default();
     let now_unix = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    // Combined reviews log individual attempts, unlike the native run log.
+    entries.retain(|entry| entry.environment.is_none());
     let summary = dust::summarize_history(&entries, now_unix);
 
     if json {
