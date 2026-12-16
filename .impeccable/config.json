@@ -38,6 +38,42 @@
         ],
         "createdAt": "2026-12-15T15:53:21.258Z",
         "reason": "Codex review: the rendered page is light. The soft footer tint belongs to the selected background treatment and no gradient halo appears on the dark terminal."
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "site/download.html"
+        ],
+        "createdAt": "2026-12-16T04:54:46.848Z",
+        "reason": "Codex review: download rows use horizontal separators and centered text in 46px or taller rows. The command blocks have 16px vertical and 22px horizontal padding."
+      },
+      {
+        "rule": "pulsing-dot",
+        "value": "*",
+        "files": [
+          "site/download.html"
+        ],
+        "createdAt": "2026-12-16T04:54:47.315Z",
+        "reason": "Codex review: the shared ly-live pulse selector has no matching element on the download page. The scan result is an example with no status dot."
+      },
+      {
+        "rule": "dark-glow",
+        "value": "*",
+        "files": [
+          "site/download.html"
+        ],
+        "createdAt": "2026-12-16T04:54:47.824Z",
+        "reason": "Codex review: both app preview shadows are offset downward over the light blue artwork. The dark command blocks have no glow."
+      },
+      {
+        "rule": "radial-halo",
+        "value": "*",
+        "files": [
+          "site/download.html"
+        ],
+        "createdAt": "2026-12-16T04:54:48.343Z",
+        "reason": "Codex review: the installation section uses the light bg-dusk linear transitions. The page has no dark radial backdrop."
       }
     ]
   }
