@@ -593,6 +593,7 @@ mod tests {
             },
             project_roots: Vec::new(),
             exclude: vec![PathBuf::from("/tmp/pinned")],
+            pins: Vec::new(),
             custom_caches: Vec::new(),
         };
 
@@ -628,6 +629,7 @@ mod tests {
             },
             project_roots: vec![root_a.clone(), missing, root_a.clone(), root_b.clone()],
             exclude: vec![root_a.join("keep")],
+            pins: Vec::new(),
             custom_caches: Vec::new(),
         };
 
