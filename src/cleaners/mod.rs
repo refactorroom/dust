@@ -1,6 +1,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use crate::utils::{
     dir_size, run_command_capture, safe_clean_dir_contents_within, safe_delete_path,
 };
@@ -23,7 +25,7 @@ pub(crate) use rust::CACHE_SUBDIRS;
 mod windows;
 
 /// High-level category of a cache cleaner.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum CleanCategory {
     /// Go caches.
     Go,
@@ -79,7 +81,7 @@ impl fmt::Display for CleanCategory {
 }
 
 /// Outcome of running a cleaner on a target.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum CleanStatus {
     /// Cleanup succeeded.
     Freed,
@@ -92,7 +94,7 @@ pub enum CleanStatus {
 }
 
 /// Summary produced by a cleaner execution or dry-run preview.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CleanResult {
     /// Cache name or full project artifact path.
     pub target: String,

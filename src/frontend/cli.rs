@@ -94,6 +94,10 @@ pub struct Cli {
     #[arg(short = 'y', long)]
     pub yes: bool,
 
+    /// Output structured JSON report instead of human-readable tables
+    #[arg(long, conflicts_with_all = ["tui", "desktop"])]
+    pub json: bool,
+
     /// Load configuration from an explicit TOML file instead of the default config path
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
@@ -274,7 +278,17 @@ impl Cli {
 pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
     let start = Instant::now();
     let mode = cli.effective_delete_mode(config);
-    let spinner = ui::create_spinner("Scanning caches and project artifacts...");
+    if cli.json && mode != DeleteMode::DryRun && !cli.yes {
+        anyhow::bail!("--json requires --dry-run or --yes when deleting items");
+    }
+
+    let spinner = if cli.json {
+        None
+    } else {
+        Some(ui::create_spinner(
+            "Scanning caches and project artifacts...",
+        ))
+    };
 
     let project_configs = cli.projects_configs(config, false);
     let custom_caches = if cli.all {
@@ -283,12 +297,14 @@ pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
         &[]
     };
     let plan = Plan::scan_with_config(cli.caches(), custom_caches, &project_configs);
-    for result in &plan.skipped {
-        if let CleanStatus::Skipped(reason) = &result.status {
-            spinner.suspend(|| ui::print_skip(&result.target, reason));
+    if let Some(spinner) = spinner {
+        for result in &plan.skipped {
+            if let CleanStatus::Skipped(reason) = &result.status {
+                spinner.suspend(|| ui::print_skip(&result.target, reason));
+            }
         }
+        spinner.finish_and_clear();
     }
-    spinner.finish_and_clear();
 
     let actionable_count = plan.targets.len();
     if mode != DeleteMode::DryRun
@@ -309,11 +325,18 @@ pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
         .map(|r| r.bytes)
         .sum();
 
-    println!("{}", ui::render_summary_table(&results));
-    println!(
-        "{}",
-        ui::format_footer(total_bytes, start.elapsed(), mode == DeleteMode::DryRun)
-    );
+    if cli.json {
+        println!(
+            "{}",
+            ui::render_json_report(&results, total_bytes, start.elapsed(), mode)?
+        );
+    } else {
+        println!("{}", ui::render_summary_table(&results));
+        println!(
+            "{}",
+            ui::format_footer(total_bytes, start.elapsed(), mode == DeleteMode::DryRun)
+        );
+    }
 
     Ok(())
 }
@@ -482,5 +505,20 @@ mod tests {
         let explicit_configs = explicit_cli.projects_configs(&config, true);
         assert_eq!(explicit_configs.len(), 1);
         assert_eq!(explicit_configs[0].root, root_b);
+    }
+
+    #[test]
+    fn json_flag_routing_and_conflicts() {
+        let json_only = Cli::try_parse_from(["dust", "--json"]).unwrap();
+        assert!(json_only.json);
+        assert!(json_only.should_launch_tui());
+
+        let json_projects =
+            Cli::try_parse_from(["dust", "--projects", ".", "--dry-run", "--json"]).unwrap();
+        assert!(json_projects.json);
+        assert!(!json_projects.should_launch_tui());
+
+        assert!(Cli::try_parse_from(["dust", "--tui", "--json"]).is_err());
+        assert!(Cli::try_parse_from(["dust", "--desktop", "--json"]).is_err());
     }
 }

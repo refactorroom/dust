@@ -458,3 +458,142 @@ fn cli_unsafe_custom_cache_reports_error_in_dry_run() {
     assert!(stdout.contains("Error ("), "stdout:\n{stdout}");
     assert!(stdout.contains("must be absolute"), "stdout:\n{stdout}");
 }
+
+#[test]
+fn cli_projects_dry_run_json_outputs_valid_json() {
+    let tmp = create_home_tempdir();
+    let proj = tmp.path().join("demo");
+    std::fs::create_dir_all(proj.join("target")).unwrap();
+    std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
+    std::fs::write(proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env("HOME", tmp.path())
+        .env("USERPROFILE", tmp.path())
+        .args([
+            "--projects",
+            tmp.path().to_str().unwrap(),
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout.contains("\x1b["),
+        "unexpected ANSI codes in stdout:\n{stdout}"
+    );
+
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("invalid JSON ({e}):\n{stdout}"));
+    assert_eq!(report["dry_run"], true);
+    assert_eq!(report["mode"], "dry-run");
+    assert_eq!(report["total_reclaimed_bytes"], 4096);
+    assert!(report["elapsed_secs"].as_f64().is_some());
+    let results = report["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0]["category"], "Project");
+    assert_eq!(results[0]["bytes"], 4096);
+    assert_eq!(results[0]["status"], "DryRun");
+    assert!(proj.join("target/blob").exists());
+}
+
+#[test]
+fn cli_json_with_skipped_cleaners_emits_no_skip_stdout_noise() {
+    let tmp = create_home_tempdir();
+    let output = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env("HOME", tmp.path())
+        .env("USERPROFILE", tmp.path())
+        .env("PATH", "")
+        .env("XDG_CACHE_HOME", tmp.path().join(".cache"))
+        .env("XDG_DATA_HOME", tmp.path().join(".local/share"))
+        .env("LOCALAPPDATA", tmp.path().join("AppData/Local"))
+        .args(["--python", "--dry-run", "--json"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("[SKIP]"), "stdout:\n{stdout}");
+    assert!(!stdout.contains("\x1b["), "stdout:\n{stdout}");
+
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("invalid JSON ({e}):\n{stdout}"));
+    assert_eq!(report["dry_run"], true);
+    assert_eq!(report["total_reclaimed_bytes"], 0);
+    let results = report["results"].as_array().unwrap();
+    assert!(!results.is_empty());
+    assert!(results.iter().any(|r| r["status"]["Skipped"].is_string()));
+}
+
+#[test]
+fn cli_json_destructive_without_yes_fails_cleanly_without_prompt() {
+    let tmp = create_home_tempdir();
+    let proj = tmp.path().join("demo");
+    std::fs::create_dir_all(proj.join("target")).unwrap();
+    std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
+    std::fs::write(proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env("HOME", tmp.path())
+        .env("USERPROFILE", tmp.path())
+        .args(["--projects", tmp.path().to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(
+        output.stdout.is_empty(),
+        "stdout should be empty, got:\n{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("--json requires --dry-run or --yes when deleting items"),
+        "stderr:\n{stderr}"
+    );
+    assert!(proj.join("target/blob").exists());
+}
+
+#[test]
+fn cli_json_with_yes_deletes_and_reports_freed_json() {
+    let tmp = create_home_tempdir();
+    let proj = tmp.path().join("demo");
+    std::fs::create_dir_all(proj.join("target")).unwrap();
+    std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
+    std::fs::write(proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env("HOME", tmp.path())
+        .env("USERPROFILE", tmp.path())
+        .args([
+            "--projects",
+            tmp.path().to_str().unwrap(),
+            "--yes",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["dry_run"], false);
+    assert_eq!(report["mode"], "permanent");
+    assert_eq!(report["total_reclaimed_bytes"], 4096);
+    assert_eq!(report["results"][0]["status"], "Freed");
+    assert!(!proj.join("target").exists());
+}

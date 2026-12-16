@@ -6,6 +6,7 @@ use comfy_table::modifiers::UTF8_ROUND_CORNERS;
 use comfy_table::presets::UTF8_FULL;
 use comfy_table::{Cell, CellAlignment, Table};
 use indicatif::{ProgressBar, ProgressStyle};
+use serde::Serialize;
 
 use dust::DeleteMode;
 use dust::{CleanResult, CleanStatus};
@@ -67,6 +68,43 @@ pub fn format_footer(total_bytes: u64, elapsed: Duration, dry_run: bool) -> Stri
     format!("Total space reclaimed: {size} in {secs:.1}s{suffix}")
         .bold()
         .to_string()
+}
+
+/// Machine-readable JSON summary emitted when `--json` is requested.
+#[derive(Debug, Serialize)]
+pub struct JsonReport {
+    /// Execution mode (`"dry-run"`, `"trash"`, or `"permanent"`).
+    pub mode: String,
+    /// Whether no disk modifications were performed.
+    pub dry_run: bool,
+    /// Total bytes measured (in dry-run) or reclaimed.
+    pub total_reclaimed_bytes: u64,
+    /// Wall-clock duration in seconds.
+    pub elapsed_secs: f64,
+    /// Per-target results, including skipped or failed targets.
+    pub results: Vec<CleanResult>,
+}
+
+/// Serializes cleanup results as a pretty-printed JSON report without ANSI styling.
+pub fn render_json_report(
+    results: &[CleanResult],
+    total_bytes: u64,
+    elapsed: Duration,
+    mode: DeleteMode,
+) -> anyhow::Result<String> {
+    let mode_label = match mode {
+        DeleteMode::DryRun => "dry-run",
+        DeleteMode::Trash => "trash",
+        DeleteMode::Permanent => "permanent",
+    };
+    let report = JsonReport {
+        mode: mode_label.to_string(),
+        dry_run: mode == DeleteMode::DryRun,
+        total_reclaimed_bytes: total_bytes,
+        elapsed_secs: elapsed.as_secs_f64(),
+        results: results.to_vec(),
+    };
+    Ok(serde_json::to_string_pretty(&report)?)
 }
 
 /// Prompts the user on stdin to confirm cleaning; returns `true` only for `y` or `yes`.
@@ -193,5 +231,56 @@ mod tests {
         assert!(
             !confirm_execution_with_reader(1024, 2, DeleteMode::Trash, Cursor::new("")).unwrap()
         );
+    }
+
+    #[test]
+    fn json_report_serializes_fields_and_statuses_cleanly() {
+        let results = vec![
+            CleanResult {
+                target: "Rust Cargo Cache".into(),
+                category: CleanCategory::Rust,
+                bytes: 4096,
+                status: CleanStatus::DryRun,
+            },
+            CleanResult {
+                target: "Go Cache".into(),
+                category: CleanCategory::Go,
+                bytes: 0,
+                status: CleanStatus::Skipped("tool or cache unavailable".into()),
+            },
+        ];
+
+        let json = render_json_report(
+            &results,
+            4096,
+            Duration::from_millis(1250),
+            DeleteMode::DryRun,
+        )
+        .unwrap();
+        assert!(!json.contains("\x1b["));
+
+        let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed["mode"], "dry-run");
+        assert_eq!(parsed["dry_run"], true);
+        assert_eq!(parsed["total_reclaimed_bytes"], 4096);
+        assert!((parsed["elapsed_secs"].as_f64().unwrap() - 1.25).abs() < 1e-6);
+        assert_eq!(parsed["results"].as_array().unwrap().len(), 2);
+        assert_eq!(parsed["results"][0]["status"], "DryRun");
+        assert_eq!(
+            parsed["results"][1]["status"]["Skipped"],
+            "tool or cache unavailable"
+        );
+
+        let trash_json =
+            render_json_report(&[], 0, Duration::from_secs(0), DeleteMode::Trash).unwrap();
+        let trash_parsed: serde_json::Value = serde_json::from_str(&trash_json).unwrap();
+        assert_eq!(trash_parsed["mode"], "trash");
+        assert_eq!(trash_parsed["dry_run"], false);
+
+        let perm_json =
+            render_json_report(&[], 0, Duration::from_secs(0), DeleteMode::Permanent).unwrap();
+        let perm_parsed: serde_json::Value = serde_json::from_str(&perm_json).unwrap();
+        assert_eq!(perm_parsed["mode"], "permanent");
+        assert_eq!(perm_parsed["dry_run"], false);
     }
 }
