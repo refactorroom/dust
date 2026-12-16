@@ -24,14 +24,15 @@ fn xml_escape(input: &str) -> String {
 }
 
 fn format_systemd_exec_path(bin_path: &str) -> String {
-    if bin_path
+    let escaped_pct = bin_path.replace('%', "%%");
+    if escaped_pct
         .chars()
-        .any(|c| c.is_whitespace() || c == '"' || c == '\\')
+        .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | '$'))
     {
-        let escaped = bin_path.replace('\\', "\\\\").replace('"', "\\\"");
+        let escaped = escaped_pct.replace('\\', "\\\\").replace('"', "\\\"");
         format!("\"{escaped}\"")
     } else {
-        bin_path.to_string()
+        escaped_pct
     }
 }
 
@@ -217,5 +218,42 @@ mod tests {
         assert!(rendered.contains("OnCalendar=daily"));
         #[cfg(target_os = "windows")]
         assert!(rendered.contains("Register-ScheduledTask"));
+    }
+
+    #[test]
+    fn escaping_handles_spaces_quotes_percent_dollar_and_xml_chars() {
+        assert_eq!(
+            xml_escape(r#"/opt/a&b/<c>"d"'e'"#),
+            "/opt/a&amp;b/&lt;c&gt;&quot;d&quot;&apos;e&apos;"
+        );
+        let plist = render_macos_launchd(ScheduleCadence::Daily, "/Users/a&b/my bin/dust");
+        assert!(plist.contains("<string>/Users/a&amp;b/my bin/dust</string>"));
+
+        assert_eq!(
+            format_systemd_exec_path("/opt/100%/dust"),
+            "/opt/100%%/dust"
+        );
+        assert_eq!(
+            format_systemd_exec_path("/opt/my bin/dust"),
+            "\"/opt/my bin/dust\""
+        );
+        assert_eq!(
+            format_systemd_exec_path("/opt/o'hare/$home/100%/dust"),
+            "\"/opt/o'hare/$home/100%%/dust\""
+        );
+        assert_eq!(
+            format_systemd_exec_path(r#"/opt/a"b\c/dust"#),
+            r#""/opt/a\"b\\c/dust""#
+        );
+
+        assert_eq!(
+            powershell_escape_single_quoted(r"C:\Users\O'Hare\bin\dust.exe"),
+            r"C:\Users\O''Hare\bin\dust.exe"
+        );
+        let ps = render_windows_task_scheduler(
+            ScheduleCadence::Daily,
+            r"C:\Users\O'Hare\My Apps\dust.exe",
+        );
+        assert!(ps.contains(r"-Execute 'C:\Users\O''Hare\My Apps\dust.exe'"));
     }
 }

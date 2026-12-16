@@ -54,6 +54,7 @@ fn cli_projects_yes_deletes_artifacts_and_reports_freed() {
     let output = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env("HOME", tmp.path())
         .env("USERPROFILE", tmp.path())
+        .env("DUST_HISTORY_FILE", tmp.path().join("history.jsonl"))
         .args(["--projects", tmp.path().to_str().unwrap(), "--yes"])
         .output()
         .unwrap();
@@ -576,6 +577,7 @@ fn cli_json_with_yes_deletes_and_reports_freed_json() {
     let output = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env("HOME", tmp.path())
         .env("USERPROFILE", tmp.path())
+        .env("DUST_HISTORY_FILE", tmp.path().join("history.jsonl"))
         .args([
             "--projects",
             tmp.path().to_str().unwrap(),
@@ -633,12 +635,14 @@ fn cli_history_ignores_dry_run_and_records_real_cleanups() {
     std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
     std::fs::write(proj.join("target/blob"), vec![0u8; 4096]).unwrap();
 
+    let history_file = tmp.path().join("history.jsonl");
     let run = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_dust"))
             .env("HOME", tmp.path())
             .env("USERPROFILE", tmp.path())
             .env("XDG_DATA_HOME", tmp.path().join(".local/share"))
             .env("LOCALAPPDATA", tmp.path().join("AppData/Local"))
+            .env("DUST_HISTORY_FILE", &history_file)
             .args(args)
             .output()
             .unwrap()

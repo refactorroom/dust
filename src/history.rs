@@ -33,8 +33,14 @@ pub struct HistorySummary {
     pub run_count: usize,
 }
 
-/// Returns the default OS-native path for Dust's append-only cleanup history log.
+/// Returns the default OS-native path for Dust's append-only cleanup history log,
+/// honoring `DUST_HISTORY_FILE` when set and non-empty.
 pub fn default_history_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("DUST_HISTORY_FILE") {
+        if !path.is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
     dirs::data_local_dir().map(|d| d.join("dust").join("history.jsonl"))
 }
 

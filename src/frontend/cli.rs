@@ -107,11 +107,17 @@ pub struct Cli {
     pub init_config: bool,
 
     /// Show cumulative cleanup savings history and recent runs, then exit
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["tui", "desktop", "print_schedule"])]
     pub history: bool,
 
     /// Print an OS-native scheduled cleanup template (daily or weekly, dry-run by default) and exit
-    #[arg(long, value_enum, value_name = "CADENCE", ignore_case = true)]
+    #[arg(
+        long,
+        value_enum,
+        value_name = "CADENCE",
+        ignore_case = true,
+        conflicts_with_all = ["tui", "desktop", "history", "json"]
+    )]
     pub print_schedule: Option<ScheduleCadence>,
 }
 
@@ -579,5 +585,12 @@ mod tests {
         let weekly = Cli::try_parse_from(["dust", "--print-schedule", "WEEKLY"]).unwrap();
         assert_eq!(weekly.print_schedule, Some(ScheduleCadence::Weekly));
         assert!(!weekly.should_launch_tui());
+
+        assert!(Cli::try_parse_from(["dust", "--history", "--tui"]).is_err());
+        assert!(Cli::try_parse_from(["dust", "--history", "--desktop"]).is_err());
+        assert!(Cli::try_parse_from(["dust", "--history", "--print-schedule", "daily"]).is_err());
+        assert!(Cli::try_parse_from(["dust", "--print-schedule", "daily", "--tui"]).is_err());
+        assert!(Cli::try_parse_from(["dust", "--print-schedule", "daily", "--desktop"]).is_err());
+        assert!(Cli::try_parse_from(["dust", "--print-schedule", "daily", "--json"]).is_err());
     }
 }
