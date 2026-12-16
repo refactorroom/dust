@@ -113,10 +113,13 @@ fn dir_is_case_sensitive(dir: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn windows_prefixes_equal(a: std::path::Prefix<'_>, b: std::path::Prefix<'_>) -> bool {
+fn windows_prefixes_equal(
+    a: std::path::PrefixComponent<'_>,
+    b: std::path::PrefixComponent<'_>,
+) -> bool {
     use std::path::Prefix;
 
-    match (a, b) {
+    match (a.kind(), b.kind()) {
         (
             Prefix::Disk(d1) | Prefix::VerbatimDisk(d1),
             Prefix::Disk(d2) | Prefix::VerbatimDisk(d2),
@@ -161,7 +164,7 @@ pub(crate) fn path_starts_with_os(path: &Path, prefix: &Path) -> bool {
             };
             let matched = match (a_comp, p_comp) {
                 (Component::Prefix(a_pre), Component::Prefix(p_pre)) => {
-                    windows_prefixes_equal(a_pre.kind(), p_pre.kind())
+                    windows_prefixes_equal(a_pre, p_pre)
                 }
                 (Component::RootDir, Component::RootDir)
                 | (Component::CurDir, Component::CurDir)
@@ -968,6 +971,63 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn windows_path_starts_with_os_handles_case_verbatim_thai_and_case_sensitive_dirs() {
+        // ASCII case-insensitive + component boundary.
+        assert!(path_starts_with_os(
+            Path::new(r"C:\Users\Dev\Workspace\Proj\target"),
+            Path::new(r"c:\users\dev\workspace\proj")
+        ));
+        assert!(!path_starts_with_os(
+            Path::new(r"C:\Users\Dev\proj-extra\target"),
+            Path::new(r"C:\Users\Dev\proj")
+        ));
+
+        // \\?\ and \\?\UNC\ verbatim prefixes.
+        assert!(path_starts_with_os(
+            Path::new(r"\\?\C:\Users\Dev\Proj\target"),
+            Path::new(r"c:\users\dev\proj")
+        ));
+        assert!(path_starts_with_os(
+            Path::new(r"\\?\UNC\Server\Share\Workspace\app"),
+            Path::new(r"\\server\share\workspace")
+        ));
+
+        // Thai-character paths alongside ASCII case-insensitivity.
+        assert!(path_starts_with_os(
+            Path::new(r"\\?\C:\Users\Dev\โปรเจกต์\target"),
+            Path::new(r"c:\users\dev\โปรเจกต์")
+        ));
+        assert!(!path_starts_with_os(
+            Path::new(r"C:\Users\Dev\โปรเจกต์2\target"),
+            Path::new(r"C:\Users\Dev\โปรเจกต์")
+        ));
+
+        // Case-sensitive NTFS directory (when enabled by host).
+        let tmp = tempfile::tempdir().unwrap();
+        let cs_dir = tmp.path().join("cs_dir");
+        std::fs::create_dir(&cs_dir).unwrap();
+        assert!(!dir_is_case_sensitive(&cs_dir));
+
+        let enabled = std::process::Command::new("fsutil")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&cs_dir)
+            .arg("enable")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if enabled && dir_is_case_sensitive(&cs_dir) {
+            assert!(!path_starts_with_os(
+                &cs_dir.join("Proj").join("target"),
+                &cs_dir.join("proj")
+            ));
+            assert!(path_starts_with_os(
+                &cs_dir.join("Proj").join("target"),
+                &cs_dir.join("Proj")
+            ));
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn non_utf8_paths_do_not_collide_under_path_starts_with_os() {
@@ -1028,6 +1088,19 @@ mod tests {
             assert!(normalize_roots(&[PathBuf::from("/")]).is_err());
         }
         assert!(normalize_roots(&[PathBuf::from("")]).is_err());
+
+        // Missing child with `..` under an existing symlinked ancestor still canonicalizes cleanly.
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("workspace-link");
+            let canon_child = normalize_for_comparison(
+                &std::fs::canonicalize(tmp.path().join("workspace")).unwrap(),
+            )
+            .join("new_sub");
+            let via_parent_dir =
+                canonicalize_best_effort(&link.join("missing/../new_sub")).unwrap();
+            assert_eq!(via_parent_dir, canon_child);
+        }
     }
 
     #[test]
@@ -1121,12 +1194,34 @@ pub(crate) fn validate_root(path: &Path) -> Result<(), String> {
 }
 
 #[allow(dead_code)]
+fn lexical_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            _ => out.push(comp.as_os_str()),
+        }
+    }
+    out
+}
+
+#[allow(dead_code)]
 fn canonicalize_best_effort(abs: &Path) -> Result<PathBuf, String> {
     match std::fs::canonicalize(abs) {
         Ok(c) => Ok(normalize_for_comparison(&c)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let normalized = lexical_normalize(abs);
             let mut tail = Vec::new();
-            let mut cursor = abs;
+            let mut cursor = normalized.as_path();
             while let (Some(name), Some(parent)) = (cursor.file_name(), cursor.parent()) {
                 tail.push(name);
                 match std::fs::canonicalize(parent) {
@@ -1143,7 +1238,7 @@ fn canonicalize_best_effort(abs: &Path) -> Result<PathBuf, String> {
                     Err(err) => return Err(format!("{}: {err}", abs.display())),
                 }
             }
-            Ok(normalize_for_comparison(abs))
+            Ok(normalize_for_comparison(&normalized))
         }
         Err(e) => Err(format!("{}: {e}", abs.display())),
     }
@@ -1177,6 +1272,13 @@ pub(crate) fn normalize_roots(roots: &[PathBuf]) -> Result<Vec<PathBuf>, String>
 
         let abs = std::path::absolute(root).map_err(|e| format!("{}: {e}", root.display()))?;
         let abs_norm = normalize_for_comparison(&abs);
+
+        if abs_norm
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err("ambiguous, network, WSL or filesystem root".into());
+        }
 
         if is_blocked_system_path(&abs_norm) {
             return Err(format!(
