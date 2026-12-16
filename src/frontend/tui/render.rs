@@ -143,7 +143,7 @@ fn draw_checklist(frame: &mut Frame, area: Rect, app: &TuiApp) {
 
         let checkbox = if item.selected { "[x]" } else { "[ ]" };
         let category_tag = format!("[{}]", item.target.category());
-        let label_width = (area.width as usize).saturating_sub(28).clamp(8, 60);
+        let label_width = (area.width as usize).saturating_sub(30).clamp(8, 60);
         let display_label = truncate_label(item.target.label(), label_width);
         let line = Line::from(vec![
             Span::styled(

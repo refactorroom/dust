@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::cleaners::{
-    clean_dirs_with_mode, clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes,
-    CleanCategory, CleanResult, Cleaner,
+    clean_dirs_with_mode, clean_with_command_or_trash, first_existing_dir, skipped_result,
+    sum_existing_dir_sizes, CleanCategory, CleanResult, Cleaner,
 };
 use crate::utils::command_exists;
 use crate::DeleteMode;
@@ -88,6 +88,10 @@ impl Cleaner for XcodeDerivedDataCleaner {
         sum_existing_dir_sizes(std::slice::from_ref(&self.path))
     }
 
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(std::slice::from_ref(&self.path))
+    }
+
     fn clean(&self, mode: DeleteMode) -> CleanResult {
         clean_dir_cleaner(
             self.name(),
@@ -150,6 +154,10 @@ impl Cleaner for HomebrewCleaner {
 
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(std::slice::from_ref(&self.cache_dir))
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(std::slice::from_ref(&self.cache_dir))
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {
@@ -215,6 +223,10 @@ impl Cleaner for CocoaPodsCleaner {
 
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(std::slice::from_ref(&self.path))
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(std::slice::from_ref(&self.path))
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {

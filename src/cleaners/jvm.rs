@@ -2,8 +2,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::cleaners::{
-    clean_dirs_with_mode, skipped_result, sum_existing_dir_sizes, CleanCategory, CleanResult,
-    Cleaner,
+    clean_dirs_with_mode, first_existing_dir, skipped_result, sum_existing_dir_sizes,
+    CleanCategory, CleanResult, Cleaner,
 };
 use crate::platform::pub_cache_fallback;
 use crate::DeleteMode;
@@ -72,6 +72,10 @@ impl JvmCleanerInner {
 
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(self.dirs_slice())
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(self.dirs_slice())
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {
@@ -159,6 +163,10 @@ impl Cleaner for GradleCleaner {
         self.0.estimate_size()
     }
 
+    fn reveal_path(&self) -> Option<PathBuf> {
+        self.0.reveal_path()
+    }
+
     fn clean(&self, mode: DeleteMode) -> CleanResult {
         self.0.clean(mode)
     }
@@ -207,6 +215,10 @@ impl Cleaner for MavenCleaner {
 
     fn estimate_size(&self) -> u64 {
         self.0.estimate_size()
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        self.0.reveal_path()
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {
@@ -258,6 +270,10 @@ impl Cleaner for FlutterPubCacheCleaner {
 
     fn estimate_size(&self) -> u64 {
         self.0.estimate_size()
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        self.0.reveal_path()
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {

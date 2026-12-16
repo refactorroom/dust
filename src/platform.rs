@@ -323,7 +323,9 @@ pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
         let target = if path.is_dir() {
             path
         } else {
-            path.parent().unwrap_or(path)
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(path)
         };
         Command::new("xdg-open")
             .arg(target)

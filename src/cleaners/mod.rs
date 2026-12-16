@@ -260,6 +260,10 @@ pub fn clean_project_path(path: &Path, mode: DeleteMode) -> CleanResult {
     }
 }
 
+pub(crate) fn first_existing_dir(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter().find(|dir| dir.exists()).cloned()
+}
+
 pub(crate) fn sum_existing_dir_sizes(dirs: &[PathBuf]) -> u64 {
     dirs.iter()
         .filter(|dir| dir.exists())

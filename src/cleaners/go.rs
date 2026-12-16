@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::cleaners::{
-    clean_dirs_within, sum_existing_dir_sizes, CleanCategory, CleanResult, CleanStatus, Cleaner,
+    clean_dirs_within, first_existing_dir, sum_existing_dir_sizes, CleanCategory, CleanResult,
+    CleanStatus, Cleaner,
 };
 use crate::utils::{command_exists, run_command_capture};
 use crate::DeleteMode;
@@ -109,11 +110,7 @@ impl Cleaner for GoCleaner {
     }
 
     fn reveal_path(&self) -> Option<PathBuf> {
-        self.cache_dirs
-            .iter()
-            .find(|dir| dir.exists())
-            .or_else(|| self.cache_dirs.first())
-            .cloned()
+        first_existing_dir(&self.cache_dirs)
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {

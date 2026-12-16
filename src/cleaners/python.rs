@@ -2,8 +2,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::cleaners::{
-    clean_dirs_with_mode, clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes,
-    CleanCategory, CleanResult, Cleaner,
+    clean_dirs_with_mode, clean_with_command_or_trash, first_existing_dir, skipped_result,
+    sum_existing_dir_sizes, CleanCategory, CleanResult, Cleaner,
 };
 use crate::platform::{pip_cache_fallback, poetry_cache_fallback, uv_cache_fallback};
 use crate::utils::{command_exists, run_command_capture};
@@ -129,6 +129,10 @@ impl PythonCleanerInner {
         sum_existing_dir_sizes(self.dirs_slice())
     }
 
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(self.dirs_slice())
+    }
+
     fn clean(&self, mode: DeleteMode) -> CleanResult {
         if !self.detect() {
             return skipped_result(self.spec.name, CleanCategory::Python, self.spec.skip_reason);
@@ -220,6 +224,10 @@ impl Cleaner for PipCleaner {
         self.0.estimate_size()
     }
 
+    fn reveal_path(&self) -> Option<PathBuf> {
+        self.0.reveal_path()
+    }
+
     fn clean(&self, mode: DeleteMode) -> CleanResult {
         self.0.clean(mode)
     }
@@ -269,6 +277,10 @@ impl Cleaner for UvCleaner {
         self.0.estimate_size()
     }
 
+    fn reveal_path(&self) -> Option<PathBuf> {
+        self.0.reveal_path()
+    }
+
     fn clean(&self, mode: DeleteMode) -> CleanResult {
         self.0.clean(mode)
     }
@@ -316,6 +328,10 @@ impl Cleaner for PoetryCleaner {
 
     fn estimate_size(&self) -> u64 {
         self.0.estimate_size()
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        self.0.reveal_path()
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {

@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use crate::cleaners::{
-    clean_dirs_with_mode, clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes,
-    CleanCategory, CleanResult, Cleaner,
+    clean_dirs_with_mode, clean_with_command_or_trash, first_existing_dir, skipped_result,
+    sum_existing_dir_sizes, CleanCategory, CleanResult, Cleaner,
 };
 use crate::platform::{xdg_cache_home, xdg_data_home};
 use crate::utils::command_exists;
@@ -65,6 +65,10 @@ impl Cleaner for LinuxbrewCleaner {
 
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(std::slice::from_ref(&self.cache_dir))
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(std::slice::from_ref(&self.cache_dir))
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {
@@ -172,6 +176,10 @@ impl Cleaner for FlatpakCleaner {
         } else {
             sum_existing_dir_sizes(std::slice::from_ref(&self.cache_dir))
         }
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(&self.measured_dirs())
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {
@@ -299,6 +307,10 @@ impl Cleaner for XdgDevCacheCleaner {
 
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(&self.dirs)
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(&self.dirs)
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {

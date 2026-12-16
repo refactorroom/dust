@@ -204,11 +204,14 @@ impl TuiApp {
                     .to_lowercase()
                     .cmp(&b.label().to_lowercase())
                     .then_with(|| b.size().cmp(&a.size())),
-                SortMode::Category => a
-                    .category()
-                    .to_string()
-                    .to_lowercase()
-                    .cmp(&b.category().to_string().to_lowercase())
+                SortMode::Category => (a.category() == CleanCategory::Project)
+                    .cmp(&(b.category() == CleanCategory::Project))
+                    .then_with(|| {
+                        a.category()
+                            .to_string()
+                            .to_lowercase()
+                            .cmp(&b.category().to_string().to_lowercase())
+                    })
                     .then_with(|| b.size().cmp(&a.size()))
                     .then_with(|| a.label().to_lowercase().cmp(&b.label().to_lowercase())),
             };
@@ -818,7 +821,43 @@ mod tests {
 
     #[test]
     fn tui_sort_cycles_size_name_and_category() {
-        let (_root, items) = named_project_items(&[("alpha", 100), ("zeta", 500)]);
+        let project_root = tempfile::tempdir().unwrap();
+        for (name, size) in [("alpha", 100usize), ("zeta", 500)] {
+            let project = project_root.path().join(name);
+            std::fs::create_dir_all(project.join("target")).unwrap();
+            std::fs::write(project.join("Cargo.toml"), "[package]").unwrap();
+            std::fs::write(project.join("target/blob"), vec![0u8; size]).unwrap();
+        }
+        let home = dirs::home_dir().expect("home directory required for custom cache test");
+        let custom_root = tempfile::Builder::new()
+            .prefix(".dust-sort-test-")
+            .tempdir_in(&home)
+            .unwrap();
+        let custom_dir = custom_root.path().join("cache");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        std::fs::write(custom_dir.join("blob"), vec![0u8; 50]).unwrap();
+
+        let custom_caches = vec![dust::CustomCacheConfig {
+            name: "mid-custom".to_string(),
+            path: custom_dir,
+        }];
+        let project_configs = vec![ScanConfig {
+            root: project_root.path().to_owned(),
+            aggressive: false,
+            older_than_days: None,
+            excludes: Vec::new(),
+        }];
+        let items: Vec<TuiItem> =
+            Plan::scan_with_config(Caches::default(), &custom_caches, &project_configs)
+                .targets
+                .into_iter()
+                .map(TuiItem::new)
+                .collect();
+
+        let custom_idx = items
+            .iter()
+            .position(|i| i.target.category() == CleanCategory::Custom)
+            .unwrap();
         let alpha_idx = items
             .iter()
             .position(|i| i.target.label().contains("alpha"))
@@ -830,15 +869,16 @@ mod tests {
 
         let mut app = TuiApp::new(items, DeleteMode::Permanent);
         assert_eq!(app.sort_mode, SortMode::SizeDesc);
-        assert_eq!(app.visible_indices(), vec![zeta_idx, alpha_idx]);
+        assert_eq!(app.visible_indices(), vec![zeta_idx, alpha_idx, custom_idx]);
 
         app.handle_key(KeyCode::Char('s'));
         assert_eq!(app.sort_mode, SortMode::NameAsc);
-        assert_eq!(app.visible_indices(), vec![alpha_idx, zeta_idx]);
+        assert_eq!(app.visible_indices(), vec![alpha_idx, custom_idx, zeta_idx]);
 
         app.handle_key(KeyCode::Char('s'));
         assert_eq!(app.sort_mode, SortMode::Category);
-        assert_eq!(app.visible_indices(), vec![zeta_idx, alpha_idx]);
+        // Global/Custom caches group before Project artifacts regardless of size.
+        assert_eq!(app.visible_indices(), vec![custom_idx, zeta_idx, alpha_idx]);
 
         app.handle_key(KeyCode::Char('s'));
         assert_eq!(app.sort_mode, SortMode::SizeDesc);

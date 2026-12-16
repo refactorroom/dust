@@ -2,8 +2,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::cleaners::{
-    clean_dirs_with_mode, clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes,
-    CleanCategory, CleanResult, Cleaner,
+    clean_dirs_with_mode, clean_with_command_or_trash, first_existing_dir, skipped_result,
+    sum_existing_dir_sizes, CleanCategory, CleanResult, Cleaner,
 };
 use crate::platform::{bun_cache_fallback, deno_cache_fallback};
 use crate::utils::command_exists;
@@ -94,6 +94,10 @@ impl NodeCleanerInner {
 
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(self.dirs_slice())
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(self.dirs_slice())
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {
@@ -187,6 +191,10 @@ impl Cleaner for NpmCleaner {
         self.0.estimate_size()
     }
 
+    fn reveal_path(&self) -> Option<PathBuf> {
+        self.0.reveal_path()
+    }
+
     fn clean(&self, mode: DeleteMode) -> CleanResult {
         self.0.clean(mode)
     }
@@ -236,6 +244,10 @@ impl Cleaner for PnpmCleaner {
         self.0.estimate_size()
     }
 
+    fn reveal_path(&self) -> Option<PathBuf> {
+        self.0.reveal_path()
+    }
+
     fn clean(&self, mode: DeleteMode) -> CleanResult {
         self.0.clean(mode)
     }
@@ -283,6 +295,10 @@ impl Cleaner for YarnCleaner {
 
     fn estimate_size(&self) -> u64 {
         self.0.estimate_size()
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        self.0.reveal_path()
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {
@@ -365,6 +381,10 @@ impl Cleaner for BunCleaner {
         sum_existing_dir_sizes(self.cache_dir.as_slice())
     }
 
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(self.cache_dir.as_slice())
+    }
+
     fn clean(&self, mode: DeleteMode) -> CleanResult {
         if !self.detect() {
             return skipped_result(self.name(), self.category(), "bun not installed");
@@ -429,6 +449,10 @@ impl Cleaner for DenoCleaner {
 
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(self.cache_dir.as_slice())
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(self.cache_dir.as_slice())
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {

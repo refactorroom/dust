@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use crate::cleaners::{
-    clean_dirs_with_mode, clean_with_command_or_trash, skipped_result, sum_existing_dir_sizes,
-    CleanCategory, CleanResult, CleanStatus, Cleaner,
+    clean_dirs_with_mode, clean_with_command_or_trash, first_existing_dir, skipped_result,
+    sum_existing_dir_sizes, CleanCategory, CleanResult, CleanStatus, Cleaner,
 };
 use crate::platform::windows_local_app_data;
 use crate::utils::command_exists;
@@ -65,6 +65,10 @@ impl Cleaner for NuGetCleaner {
 
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(std::slice::from_ref(&self.cache_dir))
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(std::slice::from_ref(&self.cache_dir))
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {
@@ -146,6 +150,10 @@ impl Cleaner for ScoopCleaner {
 
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(std::slice::from_ref(&self.cache_dir))
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(std::slice::from_ref(&self.cache_dir))
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {
@@ -237,6 +245,10 @@ impl Cleaner for ChocolateyCleaner {
         sum_existing_dir_sizes(std::slice::from_ref(&self.cache_dir))
     }
 
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(std::slice::from_ref(&self.cache_dir))
+    }
+
     fn clean(&self, mode: DeleteMode) -> CleanResult {
         if !self.detect() {
             return skipped_result(self.name(), self.category(), "Chocolatey cache not found");
@@ -298,6 +310,10 @@ impl Cleaner for WingetCacheCleaner {
 
     fn estimate_size(&self) -> u64 {
         sum_existing_dir_sizes(std::slice::from_ref(&self.path))
+    }
+
+    fn reveal_path(&self) -> Option<PathBuf> {
+        first_existing_dir(std::slice::from_ref(&self.path))
     }
 
     fn clean(&self, mode: DeleteMode) -> CleanResult {
