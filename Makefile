@@ -1,4 +1,4 @@
-.PHONY: build cli install universal app
+.PHONY: build cli install universal app desktop
 
 export PATH := $(PATH):$(HOME)/.cargo/bin:/opt/homebrew/opt/rustup/bin:/usr/local/opt/rustup/bin
 CARGO ?= $(shell PATH="$(PATH)" command -v cargo || echo cargo)
@@ -43,6 +43,11 @@ app: cli
 	codesign --force --sign - build/Dust.app
 	codesign --verify --deep --strict build/Dust.app
 
+desktop:
+	$(CARGO) build --manifest-path desktop/Cargo.toml --release
+	install -d build
+	install -m 755 desktop/target/release/dust-desktop build/dust-desktop
+
 .PHONY: installer
 installer: app
 	sh macos/installer.sh
@@ -62,6 +67,7 @@ help:
 	  'make fmt           Format Rust sources' \
 	  'make cli           Build the release CLI in build/dust' \
 	  'make app           Build the macOS app (default)' \
+	  'make desktop       Build the Windows/Linux desktop GUI in build/dust-desktop' \
 	  'make universal     Build the CLI for Apple Silicon and Intel'
 
 structure:

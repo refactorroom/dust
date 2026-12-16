@@ -1,0 +1,15 @@
+[package]
+name = "dust-desktop"
+version = "0.4.0"
+edition = "2021"
+description = "Cross-platform desktop Project Explorer for Dust (Windows & Linux)"
+
+[workspace]
+
+[dependencies]
+dust = { path = "..", default-features = false }
+eframe = "0.31"
+rfd = "0.15"
+
+[dev-dependencies]
+tempfile = "3.14"
