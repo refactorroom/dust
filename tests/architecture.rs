@@ -11,9 +11,9 @@ fn discovered_targets_keep_their_identity_across_worker_handoff() -> std::io::Re
     let root = tempfile::tempdir()?;
     for (name, contents) in [("large", "abcdef"), ("small", "xyz")] {
         let project = root.path().join(name);
-        fs::create_dir_all(project.join("target"))?;
+        fs::create_dir_all(project.join("target/debug"))?;
         fs::write(project.join("Cargo.toml"), "[package]")?;
-        fs::write(project.join("target/blob"), contents)?;
+        fs::write(project.join("target/debug/blob.rlib"), contents)?;
     }
     fs::create_dir(root.path().join("unverified"))?;
     fs::create_dir(root.path().join("unverified/target"))?;
@@ -35,20 +35,19 @@ fn discovered_targets_keep_their_identity_across_worker_handoff() -> std::io::Re
         std::path::Path::new("small/target")
     );
 
-    // A worker must execute the original path even if the filesystem changes.
+    let mut review = plan.review(DeleteMode::Permanent);
+    review.select(0, false, false).unwrap();
+    let confirmed = review.confirm(&review.preview()).unwrap();
     fs::remove_dir_all(root.path().join("small/target"))?;
-    let result = std::thread::scope(|scope| {
-        scope
-            .spawn(|| small.execute(DeleteMode::DryRun))
-            .join()
-            .unwrap()
-    });
-    assert!(matches!(result.status, CleanStatus::Error(_)));
+    let results = std::thread::spawn(move || confirmed.execute(&false.into()))
+        .join()
+        .unwrap();
+    assert!(matches!(results[0].status, CleanStatus::Skipped(_)));
+    assert!(std::path::Path::new(&results[0].target).ends_with("small/target"));
     assert_eq!(
-        std::path::Path::new(&result.target),
-        root.path().join("small/target")
+        fs::read(root.path().join("large/target/debug/blob.rlib"))?,
+        b"abcdef"
     );
-    assert_eq!(fs::read(root.path().join("large/target/blob"))?, b"abcdef");
     Ok(())
 }
 

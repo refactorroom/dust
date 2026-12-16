@@ -256,12 +256,6 @@ pub fn run_command_capture_with_timeout(
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
-/// Safely deletes or previews `path` within `$HOME` according to `mode`, returning bytes freed (or would-be freed).
-pub fn safe_delete_path(path: &Path, mode: DeleteMode) -> Result<u64, DustError> {
-    let home = resolve_home_dir(path)?;
-    safe_delete_path_within(path, mode, &home)
-}
-
 /// Safely deletes or previews `path` within `allowed_root` according to `mode`, returning bytes freed.
 pub fn safe_delete_path_within(
     path: &Path,

@@ -25,7 +25,7 @@ pub enum ConfigError {
         path: PathBuf,
         /// Underlying TOML deserialization error.
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
 }
 
@@ -33,7 +33,7 @@ pub enum ConfigError {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DefaultsConfig {
-    /// Move cleaned targets to the system Trash / Recycle Bin by default.
+    /// Legacy preference, retained for 0.2 configuration compatibility.
     pub trash: bool,
     /// Only clean project artifacts whose files are older than this many days.
     pub older_than: Option<u64>,
@@ -129,7 +129,7 @@ fn parse_config_str(
 ) -> Result<DustConfig, ConfigError> {
     let mut config: DustConfig = toml::from_str(contents).map_err(|source| ConfigError::Parse {
         path: path.to_path_buf(),
-        source,
+        source: Box::new(source),
     })?;
     for root in &mut config.project_roots {
         *root = expand_tilde(root, home);
@@ -157,8 +157,8 @@ pub fn default_config_template() -> &'static str {
 # exclude = ["~/Workspaces/critical-repo"]
 
 [defaults]
-# Move deleted items to the system Trash / Recycle Bin instead of permanent deletion.
-# trash = false
+# Legacy setting. Cleanup now defaults to Trash even when false.
+# trash = true
 # Only match project artifacts whose files are older than N days.
 # older_than = 30
 # Include aggressive project artifact directories (.next, .nuxt, dist, build, .turbo, .parcel-cache, .venv, venv).

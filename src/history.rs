@@ -60,7 +60,10 @@ pub fn build_history_entry(
     let mut reclaimed_bytes = 0u64;
     let mut items_cleaned = 0usize;
     for result in results {
-        if matches!(result.status, CleanStatus::Freed) {
+        if matches!(
+            result.status,
+            CleanStatus::Freed | CleanStatus::Deleted | CleanStatus::Moved(_)
+        ) {
             reclaimed_bytes = reclaimed_bytes.saturating_add(result.bytes);
             items_cleaned += 1;
         }

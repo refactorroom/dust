@@ -14,6 +14,8 @@ use std::{
 
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum Command {
+    /// Restore a recorded Trash move without overwriting a replacement.
+    Restore { id: String },
     /// Inspect caches without cleaning. Defaults to all supported global providers.
     Scan {
         /// Select a global provider. Repeat to combine with others or with --projects.
@@ -42,7 +44,24 @@ impl Command {
             aggressive,
             older_than,
             tui,
-        } = self;
+        } = self
+        else {
+            let Self::Restore { id } = self else {
+                unreachable!()
+            };
+            anyhow::ensure!(
+                io::stdout().is_terminal() && io::stdin().is_terminal(),
+                "Restore requires a terminal"
+            );
+            let to = dust::restore_destination(&id)?;
+            println!("Restore to {to:?}? Type yes to confirm.");
+            let mut line = String::new();
+            io::stdin().read_line(&mut line)?;
+            if line.trim() == "yes" {
+                dust::restore(&id, &to)?;
+            }
+            return Ok(());
+        };
         let request = ScanRequest {
             ecosystems: ecosystem,
             projects: projects.map(|root| ScanConfig {

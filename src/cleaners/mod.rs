@@ -3,9 +3,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::utils::{
-    dir_size, run_command_capture, safe_clean_dir_contents_within, safe_delete_path,
-};
+use crate::utils::{dir_size, run_command_capture, safe_clean_dir_contents_within};
 use crate::{Caches, DeleteMode};
 
 mod custom;
@@ -83,6 +81,9 @@ impl fmt::Display for CleanCategory {
 /// Outcome of running a cleaner on a target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum CleanStatus {
+    Moved(String),
+    Deleted,
+    Cancelled,
     /// Cleanup succeeded.
     Freed,
     /// Preview only.
@@ -112,6 +113,7 @@ pub trait Cleaner: Send + Sync {
     fn category(&self) -> CleanCategory;
     fn detect(&self) -> bool;
     fn estimate_size(&self) -> u64;
+    #[allow(dead_code)] // Legacy cleaner tests only. Production uses ConfirmedPlan.
     fn clean(&self, mode: DeleteMode) -> CleanResult;
     fn parts(&self) -> Vec<CachePart<'_>> {
         Vec::new()
@@ -237,29 +239,6 @@ pub fn build_cleaners(caches: Caches) -> Vec<Box<dyn Cleaner>> {
         }
     }
     cleaners
-}
-
-/// Cleans a single discovered project artifact directory according to `mode`.
-pub fn clean_project_path(path: &Path, mode: DeleteMode) -> CleanResult {
-    let target = path.display().to_string();
-    match safe_delete_path(path, mode) {
-        Ok(bytes) => CleanResult {
-            target,
-            category: CleanCategory::Project,
-            bytes,
-            status: if mode == DeleteMode::DryRun {
-                CleanStatus::DryRun
-            } else {
-                CleanStatus::Freed
-            },
-        },
-        Err(err) => CleanResult {
-            target,
-            category: CleanCategory::Project,
-            bytes: 0,
-            status: CleanStatus::Error(err.to_string()),
-        },
-    }
 }
 
 pub(crate) fn first_existing_dir(dirs: &[PathBuf]) -> Option<PathBuf> {

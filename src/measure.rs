@@ -48,12 +48,12 @@ impl ScanReport {
 }
 
 #[cfg(unix)]
-fn identity(_: &Path, meta: &std::fs::Metadata) -> std::io::Result<(u64, u64)> {
+pub(crate) fn identity(_: &Path, meta: &std::fs::Metadata) -> std::io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     Ok((meta.dev(), meta.ino()))
 }
 #[cfg(windows)]
-fn identity(path: &Path, _: &std::fs::Metadata) -> std::io::Result<(u64, u64)> {
+pub(crate) fn identity(path: &Path, _: &std::fs::Metadata) -> std::io::Result<(u64, u64)> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::*;
     let file = std::fs::OpenOptions::new()

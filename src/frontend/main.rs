@@ -14,6 +14,13 @@ fn main() -> anyhow::Result<()> {
         return command.run();
     }
     if cli.init_config {
+        if cli.dry_run {
+            let path = cli
+                .config_path()
+                .ok_or_else(|| anyhow::anyhow!("No config path available"))?;
+            println!("Dry-Run • Would initialize {path:?} if absent.");
+            return Ok(());
+        }
         let path = cli.init_config_file()?;
         println!("Created config file at {}", path.display());
         return Ok(());

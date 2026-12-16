@@ -15,6 +15,13 @@ mod cleaners;
 mod config;
 mod history;
 mod measure;
+mod policy;
+mod recycle;
+pub use recycle::{restore, restore_destination};
+mod execution;
+mod review;
+pub use policy::Recovery;
+pub use review::{CleanupPlan, ConfirmedPlan, Preview};
 mod platform;
 mod query;
 mod schedule;
@@ -38,8 +45,8 @@ mod scanner;
 mod utils;
 mod walk;
 
-use cleaners::{clean_project_path, Cleaner, CustomCacheCleaner};
 pub use cleaners::{CleanCategory, CleanResult, CleanStatus};
+use cleaners::{Cleaner, CustomCacheCleaner};
 pub use scanner::ScanConfig;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -103,6 +110,7 @@ pub struct Target {
     category: CleanCategory,
     size: u64,
     action: Action,
+    snapshot: Result<policy::Snapshot, String>,
 }
 
 impl Target {
@@ -126,15 +134,6 @@ impl Target {
         match &self.action {
             Action::Cache(cleaner) => cleaner.reveal_path(),
             Action::Project(path) => Some(path.clone()),
-        }
-    }
-
-    /// Run the chosen mode and report any failure in the result.
-    #[must_use]
-    pub fn execute(&self, mode: DeleteMode) -> CleanResult {
-        match &self.action {
-            Action::Cache(cleaner) => cleaner.clean(mode),
-            Action::Project(path) => clean_project_path(path, mode),
         }
     }
 }
@@ -164,25 +163,7 @@ impl Plan {
         projects: &[ScanConfig],
     ) -> Self {
         let mut plan = Self::default();
-        let all_cleaners = cleaners::build_cleaners(caches);
-
-        for cleaner in all_cleaners {
-            if cleaner.detect() {
-                plan.targets.push(Target {
-                    label: cleaner.name().to_owned(),
-                    category: cleaner.category(),
-                    size: cleaner.estimate_size(),
-                    action: Action::Cache(cleaner),
-                });
-            } else {
-                plan.skipped.push(cleaners::skipped_result(
-                    cleaner.name(),
-                    cleaner.category(),
-                    "tool or cache unavailable",
-                ));
-            }
-        }
-
+        policy::globals(&mut plan, caches);
         if !custom_caches.is_empty() {
             if let Some(home) = dirs::home_dir() {
                 for custom in custom_caches {
@@ -197,6 +178,7 @@ impl Plan {
                                 label: cleaner.name().to_owned(),
                                 category: cleaner.category(),
                                 size,
+                                snapshot: Err("Custom paths are user-managed".into()),
                                 action: Action::Cache(Box::new(cleaner)),
                             });
                         }
@@ -251,19 +233,18 @@ impl Plan {
                     label,
                     category: CleanCategory::Project,
                     size: artifact.size,
+                    snapshot: policy::Snapshot::project(&path, &config.root, &config.excludes),
                     action: Action::Project(path),
                 });
             }
         }
+        policy::finish(&mut plan, projects);
         plan
     }
 
     /// Estimated bytes for all available targets.
     pub fn estimated_bytes(&self) -> u64 {
-        self.targets
-            .iter()
-            .map(Target::size)
-            .fold(0, u64::saturating_add)
+        policy::total(self.targets.iter())
     }
 }
 
@@ -274,7 +255,7 @@ pub enum DesktopAction {
     Preview,
     /// Return separate rows for each component of grouped desktop caches.
     PreviewDetails,
-    /// Trash only the explicitly confirmed names.
+    /// Legacy request. Rejected because names alone cannot authorize mutation.
     TrashConfirmed,
 }
 
@@ -282,7 +263,7 @@ pub enum DesktopAction {
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SelectionError {
     /// Trash requires at least one explicitly named cache.
-    #[error("Desktop cleanup requires confirmed cache names and Trash mode")]
+    #[error("Desktop cleanup requires a live review session")]
     Empty,
     /// A group and one of its components cannot be selected together.
     #[error("Overlapping cache selection")]
@@ -321,6 +302,9 @@ pub fn desktop_caches(
         return Err(SelectionError::Unknown);
     }
 
+    if matches!(action, DesktopAction::TrashConfirmed) {
+        return Err(SelectionError::Empty);
+    }
     let mut results = Vec::new();
     for cleaner in cleaners {
         let name = cleaner.name();
@@ -329,10 +313,7 @@ pub fn desktop_caches(
         if expand || (!names.is_empty() && !selected(name)) {
             for part in parts {
                 if names.is_empty() || selected(name) || selected(&part.name(name)) {
-                    let mode = match action {
-                        DesktopAction::TrashConfirmed => DeleteMode::Trash,
-                        _ => DeleteMode::DryRun,
-                    };
+                    let mode = DeleteMode::DryRun;
                     results.push(part.run(cleaner.as_ref(), mode));
                 }
             }
@@ -349,7 +330,7 @@ pub fn desktop_caches(
             (DesktopAction::TrashConfirmed, false) => {
                 cleaners::skipped_result(name, cleaner.category(), "Cache unavailable")
             }
-            (DesktopAction::TrashConfirmed, true) => cleaner.clean(DeleteMode::Trash),
+            (DesktopAction::TrashConfirmed, true) => unreachable!(),
         };
         results.push(result);
     }

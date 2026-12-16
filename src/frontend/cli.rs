@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::fs::OpenOptions;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -35,31 +35,31 @@ pub struct Cli {
     #[arg(long)]
     pub all: bool,
 
-    /// Clean Go caches (module cache and build cache)
+    /// Review Go caches. Only verified build buckets are eligible by default.
     #[arg(long)]
     pub go: bool,
 
-    /// Clean global Rust Cargo caches (`~/.cargo/registry` and `~/.cargo/git`)
+    /// Review global Rust Cargo caches (`~/.cargo/registry` and `~/.cargo/git`)
     #[arg(long)]
     pub rust: bool,
 
-    /// Clean global Node.js and JS runtime caches (npm, pnpm, and yarn, plus Bun and Deno)
+    /// Review global Node.js and JS runtime caches (npm, pnpm, and yarn, plus Bun and Playwright)
     #[arg(long)]
     pub node: bool,
 
-    /// Clean global Python package manager caches (pip, uv, and Poetry)
+    /// Review global Python package manager caches (pip and uv)
     #[arg(long)]
     pub python: bool,
 
-    /// Clean Docker build cache and dangling images
+    /// Blocked external scope for Docker build cache and dangling images
     #[arg(long)]
     pub docker: bool,
 
-    /// Clean global JVM and mobile caches (Gradle, Maven, and Flutter pub-cache)
+    /// Blocked external scope for JVM and mobile caches (Gradle, Maven, and Flutter pub-cache)
     #[arg(long)]
     pub jvm: bool,
 
-    /// Clean OS-specific developer and system caches (macOS: Xcode DerivedData, Homebrew, and CocoaPods; Linux: Linuxbrew, Flatpak, XDG; Windows: NuGet, Scoop, Chocolatey, WinGet)
+    /// Inspect Xcode DerivedData, Homebrew, and CocoaPods on macOS. Other system cleanup stays blocked.
     #[arg(long)]
     pub system: bool,
     /// Select macOS caches (unsupported on other hosts)
@@ -82,15 +82,19 @@ pub struct Cli {
     #[arg(long)]
     pub tui: bool,
 
-    /// Preview what would be deleted and report exact bytes without modifying disk
+    /// Preview only. Overrides --yes, --permanent and --trash
     #[arg(short = 'n', long)]
     pub dry_run: bool,
 
-    /// Move deleted items to the system Trash / Recycle Bin instead of permanently deleting them
+    /// Move reviewed items to Trash / Recycle Bin (interactive default)
     #[arg(long)]
     pub trash: bool,
 
-    /// Skip interactive confirmation prompts
+    /// Delete permanently. Interactive cleanup otherwise defaults to Trash.
+    #[arg(long, conflicts_with = "trash")]
+    pub permanent: bool,
+
+    /// Skip final prompt only. Automation requires --trash or --permanent too.
     #[arg(short = 'y', long)]
     pub yes: bool,
 
@@ -106,7 +110,7 @@ pub struct Cli {
     #[arg(long)]
     pub init_config: bool,
 
-    /// Show cumulative cleanup savings history and recent runs, then exit
+    /// Show logical deletion totals and recent cleanup history, then exit
     #[arg(long, conflicts_with_all = ["tui", "desktop", "print_schedule", "init_config"])]
     pub history: bool,
 
@@ -122,7 +126,7 @@ pub struct Cli {
 }
 
 impl Cli {
-    fn caches(&self) -> Caches {
+    pub(crate) fn caches(&self) -> Caches {
         if self.all {
             return Caches::ALL;
         }
@@ -225,10 +229,10 @@ impl Cli {
     }
 
     /// Resolves the effective deletion mode; `--dry-run` takes precedence over `--trash` and config defaults.
-    pub fn effective_delete_mode(&self, config: &DustConfig) -> DeleteMode {
+    pub fn effective_delete_mode(&self, _config: &DustConfig) -> DeleteMode {
         if self.dry_run {
             DeleteMode::DryRun
-        } else if self.trash || config.defaults.trash {
+        } else if !self.permanent {
             DeleteMode::Trash
         } else {
             DeleteMode::Permanent
@@ -304,6 +308,11 @@ pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
         anyhow::bail!("--json requires --dry-run or --yes when deleting items");
     }
 
+    let interactive =
+        !cli.json && std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    if mode != DeleteMode::DryRun && !interactive && (!cli.yes || !(cli.permanent || cli.trash)) {
+        anyhow::bail!("Noninteractive cleanup requires --yes and either --trash or --permanent. Use -n to preview.");
+    }
     let spinner = if cli.json {
         None
     } else {
@@ -318,7 +327,8 @@ pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
     } else {
         &[]
     };
-    let plan = Plan::scan_with_config(cli.caches(), custom_caches, &project_configs);
+    let plan = Plan::scan_with_config(cli.caches(), custom_caches, &project_configs)
+        .with_exclusions(&config.exclude);
     if let Some(spinner) = spinner {
         for result in &plan.skipped {
             if let CleanStatus::Skipped(reason) = &result.status {
@@ -328,27 +338,107 @@ pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
         spinner.finish_and_clear();
     }
 
-    let actionable_count = plan.targets.len();
-    if mode != DeleteMode::DryRun
-        && !cli.yes
-        && actionable_count > 0
-        && !ui::confirm_execution(plan.estimated_bytes(), actionable_count, mode)?
-    {
-        println!("Aborted.");
-        return Ok(());
-    }
-
     let mut results = plan.skipped;
-    results.extend(plan.targets.iter().map(|target| target.execute(mode)));
-
-    dust::record_cleanup_history(mode, &results);
-
-    let total_bytes: u64 = results
-        .iter()
-        .filter(|r| matches!(r.status, CleanStatus::Freed | CleanStatus::DryRun))
-        .map(|r| r.bytes)
-        .sum();
-
+    let mut review = dust::CleanupPlan::new(
+        plan.targets.into_iter().map(std::sync::Arc::new).collect(),
+        mode,
+    );
+    let mut output: Box<dyn Write> = if cli.json {
+        Box::new(std::io::stderr())
+    } else {
+        Box::new(std::io::stdout())
+    };
+    for index in 0..review.items().len() {
+        let item = &review.items()[index];
+        let path = item
+            .reveal_path()
+            .map(|v| v.display().to_string())
+            .unwrap_or_default();
+        writeln!(
+            output,
+            "{} {:?} — {}. {}",
+            item.label(),
+            path,
+            item.evidence(),
+            item.recovery().impact()
+        )?;
+        if item.selected() {
+            continue;
+        }
+        if item.selectable() && interactive && !cli.yes && mode != DeleteMode::DryRun {
+            write!(
+                output,
+                "Include this {} item ({})? [y/N] ",
+                item.category(),
+                ui::format_bytes(item.size())
+            )?;
+            output.flush()?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            if matches!(line.trim().to_lowercase().as_str(), "y" | "yes") {
+                review
+                    .select(index, true, true)
+                    .map_err(anyhow::Error::msg)?;
+                continue;
+            }
+        }
+        results.push(dust::CleanResult {
+            target: item.label().into(),
+            category: item.category(),
+            bytes: 0,
+            status: CleanStatus::Skipped(format!(
+                "{} — {}",
+                item.evidence(),
+                item.recovery().impact()
+            )),
+        });
+    }
+    let preview = review.preview();
+    let action = if cli.permanent {
+        "Permanent deletion"
+    } else {
+        "Move to Trash"
+    };
+    writeln!(
+        output,
+        "{}{} — {} targets, estimated {}",
+        if cli.dry_run { "Dry-Run • " } else { "" },
+        action,
+        preview.count(),
+        ui::format_bytes(preview.bytes())
+    )?;
+    for item in preview.items() {
+        writeln!(
+            output,
+            "  {:?} ({})",
+            item.path().unwrap(),
+            ui::format_bytes(item.size())
+        )?
+    }
+    output.flush()?;
+    if mode == DeleteMode::DryRun {
+        results.extend(preview.dry_results());
+    } else if preview.count() > 0 {
+        if !cli.yes && !ui::confirm_execution(preview.bytes(), preview.count(), mode)? {
+            println!("Aborted.");
+            return Ok(());
+        }
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = cancel.clone();
+        ctrlc::set_handler(move || flag.store(true, std::sync::atomic::Ordering::Relaxed))?;
+        results.extend(
+            review
+                .confirm(&preview)
+                .map_err(anyhow::Error::msg)?
+                .execute(&cancel),
+        );
+        dust::record_cleanup_history(mode, &results);
+    }
+    let total_bytes = if cli.dry_run {
+        preview.bytes()
+    } else {
+        results.iter().map(|r| r.bytes).sum()
+    };
     if cli.json {
         println!(
             "{}",
@@ -362,6 +452,13 @@ pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
         );
     }
 
+    if !cli.dry_run
+        && results
+            .iter()
+            .any(|r| matches!(r.status, CleanStatus::Error(_) | CleanStatus::Cancelled))
+    {
+        anyhow::bail!("Cleanup incomplete")
+    }
     Ok(())
 }
 
@@ -392,9 +489,9 @@ mod tests {
         let help = Cli::command().render_help().to_string();
         assert!(help.contains("~/.cargo/registry"));
         assert!(help.contains("npm, pnpm, and yarn"));
-        assert!(help.contains("Bun and Deno"));
+        assert!(help.contains("Bun and Playwright"));
         assert!(help.contains("--python"));
-        assert!(help.contains("pip, uv, and Poetry"));
+        assert!(help.contains("pip and uv"));
         assert!(help.contains("--docker"));
         assert!(help.contains("Docker build cache and dangling images"));
         assert!(help.contains("--jvm"));
@@ -407,7 +504,7 @@ mod tests {
     fn no_args_launches_tui() {
         let cli = Cli::try_parse_from(["dust"]).unwrap();
         assert!(cli.should_launch_tui());
-        assert_eq!(cli.delete_mode(), DeleteMode::Permanent);
+        assert_eq!(cli.delete_mode(), DeleteMode::Trash);
     }
 
     #[test]

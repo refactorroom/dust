@@ -2,7 +2,7 @@
 
 # dust
 
-See which developer caches take up the most space on **macOS**, **Linux**, and **Windows**. Clean one cache or move them all to Trash / Recycle Bin from the desktop app (macOS), the interactive terminal checklist, or the CLI.
+See which developer caches take up the most space on **macOS**, **Linux**, and **Windows**. The CLI and terminal checklist default to Trash. The macOS desktop app permanently deletes only reviewed items. See the [0.3.0 migration guide](docs/releases/0.3.0.md).
 
 ![The dust app scanning sample caches, showing a size breakdown and highlighting individual rows](docs/images/dust.gif)
 
@@ -11,14 +11,16 @@ See which developer caches take up the most space on **macOS**, **Linux**, and *
 | Platform | Architecture | System Cleaner (`--system`) | Trash Integration (`--trash`) |
 | --- | --- | --- | --- |
 | **macOS** | Apple Silicon (`aarch64`) & Intel (`x86_64`, universal binary) | Xcode DerivedData, Homebrew, CocoaPods | macOS Trash |
-| **Linux** | `x86_64`, `aarch64` | Linuxbrew, Flatpak, XDG dev & thumbnail caches | Freedesktop Trash |
-| **Windows** | `x86_64` | NuGet, Scoop, Chocolatey, WinGet | Windows Recycle Bin |
+| **Linux** | `x86_64`, `aarch64` | Disabled | Freedesktop Trash |
+| **Windows** | `x86_64` | Disabled | Windows Recycle Bin |
 
 ## Install Dust
 
 ### macOS Desktop App
 
-On an Apple Silicon Mac running macOS 14 or later, open `Dust-0.2.0-macOS-arm64.pkg` and follow the steps in Installer. Quit Dust first if you are upgrading. The package installs `/Applications/Dust.app` and leaves your caches and shell commands alone.
+On an Apple Silicon Mac running macOS 14 or later, open `Dust-0.3.0-macOS-arm64.pkg` and follow the steps in Installer. Quit Dust first if you are upgrading. The package installs `/Applications/Dust.app` and leaves your caches and shell commands alone.
+
+The app opens with a global scan. Before cleaning, use **Set up Full Disk Access** to open System Settings, add and enable Dust in Privacy & Security → Full Disk Access, then reopen the app and confirm setup. This is a manual acknowledgement. Dust does not verify the system toggle or grant itself permission. Full Disk Access grants broad access to private files. Actual access, ownership and scope checks still apply. **Permanently Delete** bypasses Trash and cannot be undone. Cancel to keep the files.
 
 The local installer is unsigned and has not been notarized by Apple. If macOS blocks it, you can build the app from source.
 
@@ -93,7 +95,7 @@ dust scan --projects "my workspace" --aggressive
 dust scan --projects . --older-than 30 --ecosystem cargo
 ```
 
-Choose `go`, `cargo`, `npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, `gopls`, `golangci-lint`, `playwright` or `macos`. A project root alone selects only projects. Repeat `--ecosystem` to add globals. Bun, pip, uv, gopls, golangci-lint and Playwright are inspection-only in 0.2.0. The desktop app and cleanup checklist keep their original global selection.
+Choose `go`, `cargo`, `npm`, `pnpm`, `yarn`, `bun`, `pip`, `uv`, `gopls`, `golangci-lint`, `playwright` or `macos`. A project root alone selects only projects. Repeat `--ecosystem` to add globals. Scan is always read-only, including for providers eligible for cleanup in other modes.
 
 The total counts logical file lengths once per known file identity. Shared rows identify the first owner in native path order. Partial sizes omit unreadable files. Warnings explain skipped roots and unavailable tools. Use Ctrl-C to cancel or press q in the read-only TUI. Omit `--tui` when piping output. See [provider rules and limitations](docs/releases/0.2.0.md).
 
@@ -116,10 +118,10 @@ To install the binary in `~/.cargo/bin`, run `make install` (or `cargo install -
 Running `dust` with no arguments opens the checklist. To include projects alongside all detected global caches, add `--tui` and a project root.
 
 ```sh
-dust --tui --projects ~/Workspaces --aggressive --dry-run
+dust --tui --all --projects ~/Workspaces --aggressive --dry-run
 ```
 
-> **Every detected item starts selected.** The default mode is permanent deletion. Check the mode and selected total before confirming, especially after toggling dry run off.
+> **Only verified low-risk rebuildable rows start selected.** Downloads need opt-in. Expensive rows require individual selection. Sensitive, incomplete and unknown rows stay blocked. Review paths and impact before confirming.
 
 | Key | Action |
 | --- | --- |
@@ -130,16 +132,16 @@ dust --tui --projects ~/Workspaces --aggressive --dry-run
 | `s` | Cycle sort order (`Size`, `Name`, `Category`) |
 | `o` | Reveal the highlighted target in Finder / Explorer / file manager |
 | `t` | Switch between Trash / Recycle Bin and permanent deletion |
-| `d` | Toggle dry run |
+| `d` | Enter dry run or return to Trash. Command-line -n locks preview. |
 | `Enter` | Open the confirmation dialog |
 | `Enter` / `y` or `Esc` / `n` | Confirm or return to the checklist |
 | `q` / `Esc` | Exit from the checklist or summary |
 
-The top status bar also previews your estimated free disk space before and after cleaning the currently selected targets.
+The top bar shows current free space. Selected sizes are unique logical bytes. Trash moves may free no space.
 
 ## Command line
 
-A category flag or `--projects` runs a report without opening the checklist. Use `--dry-run` (`-n`) to preview the results. It takes precedence over `--trash`.
+A category flag or `--projects` runs a report without opening the checklist. Use `--dry-run` (`-n`) to preview the results. It takes precedence over `--trash`, `--permanent` and `--yes`. The two mutation modes conflict even in a preview. With `--init-config`, a dry run prints the intended path without creating the file.
 
 ```sh
 dust --all -n
@@ -158,18 +160,18 @@ dust --projects ~/Workspaces --older-than 30 -n
 dust --projects ~/Workspaces --older-than 30 --trash
 ```
 
-The age filter uses the latest modification time in each project, skipping `.git` and build or dependency directories. It applies only to project artifacts. Use `--yes` (`-y`) to skip the CLI confirmation in scripts.
+The age filter uses the latest modification time in each project, skipping `.git` and build or dependency directories. It applies only to project artifacts. Replace old `dust --projects PATH -y` scripts with `dust --projects PATH -n`, then `dust --projects PATH --trash --yes` or `dust --projects PATH --permanent --yes`. Without both terminal input and output a mutation requires an explicit mode and --yes. Protection always applies.
 
 ### Scripting, History, and Scheduled Runs
 
-Use `--json` for machine-readable output (no ANSI colors, no spinner, no prompts). Destructive JSON runs require `--yes` (or `--dry-run` for previews):
+Use `--json` for machine-readable output (no ANSI colors, no spinner, no prompts). JSON mutation requires an explicit mode and `--yes`. The preview goes to stderr and the report uses `logical_bytes` on stdout.
 
 ```sh
 dust --all --dry-run --json
 dust --projects ~/Workspaces --older-than 30 --trash --yes --json
 ```
 
-Real (non-dry-run) cleanups automatically append a summary record to your local history log (`history.jsonl` under your OS local data directory). Inspect cumulative savings and recent runs with `--history` (optionally paired with `--json`):
+Real (non-dry-run) cleanups automatically append a summary record to your local history log (`history.jsonl` under your OS local data directory). Inspect logical deletion totals and recent runs with `--history` (optionally paired with `--json`):
 
 ```sh
 dust --history
@@ -185,24 +187,22 @@ dust --print-schedule weekly
 
 ## What dust scans
 
-`--all` selects Go, Rust, Node, Python, Docker, JVM, and macOS. The macOS category is omitted on other hosts, where an explicit `--macos` returns an unsupported error. Linux and Windows system cleanup requires explicit `--system`. Project scans always require `--projects PATH`.
+`--all` selects Go, Rust, Node, Python, Docker, JVM, and macOS. The macOS category is omitted on other hosts, where an explicit `--macos` returns an unsupported error. Linux and Windows system cleanup stays disabled. Project scans always require `--projects PATH`.
 
 | Flag | Targets |
 | --- | --- |
 | `--go` | Go build and module caches from `go env`, with OS-native fallbacks (`~/Library/Caches/go-build` on macOS, `$XDG_CACHE_HOME/go-build` on Linux, `%LocalAppData%\go-build` on Windows, and `~/go/pkg/mod`) |
 | `--rust` | `registry/cache`, `registry/src`, `git/checkouts` and `git/db` under `$CARGO_HOME` or `~/.cargo`. Installed binaries are preserved. |
-| `--node` | npm cache, pnpm store, Yarn cache, Bun install cache (`BUN_INSTALL_CACHE_DIR` or `~/.bun/install/cache`), and Deno cache (`DENO_DIR` or OS-native cache dir) with OS-native fallbacks |
-| `--python` | pip cache (`PIP_CACHE_DIR`, `pip cache dir`, or OS-native fallback), uv cache (`UV_CACHE_DIR`, `uv cache dir`, or OS-native fallback), and Poetry cache (`cache` and `artifacts` under `poetry config cache-dir` or OS-native fallback, preserving `virtualenvs`) |
-| `--docker` | Docker build cache (`docker builder prune -f`) and dangling images (`docker image prune -f`) measured via `docker system df`. Skipped when `--trash` is enabled. |
-| `--jvm` | Gradle caches (`GRADLE_USER_HOME/caches` or `~/.gradle/caches`, preserving `gradle.properties`), Maven local repository (`~/.m2/repository`, preserving `settings.xml`), and Flutter/Dart pub-cache (`PUB_CACHE` or `~/.pub-cache` / `%LocalAppData%\Pub\Cache`) |
-| `--macos` | Homebrew, Xcode DerivedData, and CocoaPods on macOS only |
-| `--system` | **macOS**: Xcode DerivedData, Homebrew, CocoaPods. **Linux**: Linuxbrew, Flatpak (`--user --unused`), XDG dev & thumbnail caches. **Windows**: NuGet, Scoop, Chocolatey, WinGet. |
+| `--node` | npm, pnpm, Yarn, Bun and Playwright |
+| `--python` | pip and uv inspection |
+| `--docker`, `--jvm` | Unverified external scopes are skipped |
+| `--macos`, `--system` | Homebrew, Xcode DerivedData and CocoaPods inspection on macOS. Other system cleanup is blocked. |
 | `--projects PATH` | `target` beside `Cargo.toml`, `node_modules` beside `package.json`, and `__pycache__` beside a `.py` file or Python manifest (`pyproject.toml`, `requirements.txt`, `setup.py`, `Pipfile`) |
 | `--projects PATH --aggressive` | Also includes `.next`, `.nuxt`, `.turbo`, `.parcel-cache`, `dist`, and `build` beside `package.json`, plus `.venv` and `venv` beside a Python manifest (`pyproject.toml`, `requirements.txt`, `setup.py`, `Pipfile`) |
 
 Review aggressive matches carefully. A directory name and a nearby manifest cannot tell you whether the contents can be rebuilt.
 
-Project scans skip symlinks. For direct filesystem cleanup, dust enforces OS-specific safety blocklists (`/` and `/System`, `/Applications`, `/usr` on macOS; `/`, `/usr`, `/etc`, `/var`, `/boot`, `/bin`, `/sbin`, `/lib`, `/proc`, `/sys` on Linux; drive roots and `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)`, `C:\ProgramData` on Windows) and refuses the home directory itself. Permanent cleanup can also invoke external tools such as npm, pip, uv, Poetry, Docker, Homebrew, Flatpak, or Scoop, which use their own settings.
+Project scans skip symlinks. For direct filesystem cleanup, dust enforces OS-specific safety blocklists (`/` and `/System`, `/Applications`, `/usr` on macOS; `/`, `/usr`, `/etc`, `/var`, `/boot`, `/bin`, `/sbin`, `/lib`, `/proc`, `/sys` on Linux; drive roots and `C:\Windows`, `C:\Program Files`, `C:\Program Files (x86)`, `C:\ProgramData` on Windows) and refuses the home directory itself. External cleaners are disabled. Only reviewed children of recognized global caches are eligible. Custom caches are inspection-only. Where a stable receipt exists, use `dust restore ID` in a terminal. A replacement at the original path blocks restore.
 
 ## Configuration
 

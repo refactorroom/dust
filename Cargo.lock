@@ -334,7 +334,7 @@ dependencies = [
 
 [[package]]
 name = "dust"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -347,6 +347,7 @@ dependencies = [
  "humansize",
  "indicatif",
  "libc",
+ "objc2-foundation",
  "ratatui",
  "serde",
  "serde_json",

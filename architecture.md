@@ -8,6 +8,10 @@ Dust has one Rust library and one executable. The library discovers caches and p
 src/
 ├── lib.rs              Library API, plans, targets and desktop selection
 ├── cleaners/           Cache registry in mod.rs and one module per family
+├── policy.rs           Recovery classification and identity snapshots
+├── review.rs           Selection, preview and confirmation
+├── execution.rs        Revalidation and deletion
+├── recycle.rs          Native Trash, journal and restore
 ├── scanner.rs          Project discovery and artifact matching
 ├── utils.rs            Filesystem checks and external commands
 └── frontend/           Binary crate
@@ -36,12 +40,11 @@ flowchart TD
     Main --> CLI["CLI · cli.rs"]
     Main --> TUI["Checklist · tui/mod.rs"]
     Main --> Desktop["Desktop protocol · desktop.rs"]
-    CLI --> Plan["Plan::scan → Target::execute"]
+    CLI --> Plan["Plan::scan → CleanupPlan → ConfirmedPlan"]
     TUI --> Plan
-    Desktop --> Named["desktop_caches"]
+    Desktop --> Plan
     Plan --> Scanner["Project scanner"]
-    Plan --> Registry["Cleaner registry"]
-    Named --> Registry
+    Plan --> Registry["Providers + policy snapshots"]
     Scanner --> Utils["Filesystem and command helpers"]
     Registry --> Utils
 ```
@@ -51,16 +54,14 @@ The default `frontend` feature enables the executable and its presentation depen
 ## From discovery to cleanup
 
 1. [Dispatch](src/frontend/main.rs) checks desktop mode first. An explicit `--tui` or the absence of both cache flags and a project root opens the checklist. Other requests use the CLI.
-2. [The CLI](src/frontend/cli.rs) selects cache families from flags. [The TUI](src/frontend/tui/mod.rs) requests all families. Both pass optional project scan settings to `Plan::scan`.
-3. The plan lists available caches followed by project artifacts sorted by descending size, then path. Unavailable caches appear separately in `skipped` and do not contribute to confirmation totals.
-4. The CLI asks for confirmation before destructive work unless the user supplied `--yes`. The TUI confirms the selected rows and sends their shared target handles to a worker. The worker reports progress over a channel.
-5. Each target owns a cleaner or a project path. Its display label is never parsed to reconstruct the action. Execution returns a `CleanResult` with the target, category, byte count, and status. A scan is a point-in-time estimate. Files can change or disappear before execution.
+2. [CLI](src/frontend/cli.rs) and [TUI](src/frontend/tui/mod.rs) pass the selected families and project settings to discovery. The default checklist includes global families and configured project roots.
+3. [Policy](src/policy.rs) captures private directory and file identities, ownership, layout evidence and impact. Only verified rebuildable rows start selected.
+4. [Review](src/review.rs) binds exact rows, deduplicated logical sizes and mode to a single-use preview. Changes invalidate confirmation.
+5. [Execution](src/execution.rs) verifies the snapshot again and reports each outcome. [Trash adapters](src/recycle.rs) record moves and validate native receipts for no-replace restoration.
 
 ## Desktop protocol
 
-[The Swift client](macos/Cache.swift) calls [the desktop adapter](src/frontend/desktop.rs) with `--desktop --dry-run` to preview caches. Cleanup requires `--trash --yes` and at least one explicit `--cache` name. The library validates the entire selection before processing the first cache. One unknown name rejects the whole request.
-
-Each output row contains a cache name, byte count, and error text separated by tabs. The adapter replaces tabs and line breaks in errors with spaces. The desktop API has no permanent deletion operation.
+[Swift](macos/Cache.swift) holds a live [Rust session](src/frontend/desktop.rs) for the global scan. Version 1 uses newline-delimited JSON. After manual Full Disk Access setup the app requests a preview by session row IDs, then presents the paths, impact and permanent deletion total. Confirmation sends the current token to the same process. Closing the session loses that authority. Legacy name-based requests support inspection only.
 
 ## Safety and extension points
 

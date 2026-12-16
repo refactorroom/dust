@@ -46,6 +46,7 @@ pub fn render_summary_table(results: &[CleanResult]) -> String {
             CleanStatus::DryRun => "Dry-Run".cyan().to_string(),
             CleanStatus::Skipped(reason) => format!("Skipped ({reason})").dimmed().to_string(),
             CleanStatus::Error(err) => format!("Error ({err})").red().to_string(),
+            other => format!("{other:?}"),
         };
 
         table.add_row(vec![
@@ -59,12 +60,12 @@ pub fn render_summary_table(results: &[CleanResult]) -> String {
     table.to_string()
 }
 
-/// Formats the bold summary footer showing total reclaimed bytes and elapsed seconds.
+/// Formats logical bytes and elapsed time.
 pub fn format_footer(total_bytes: u64, elapsed: Duration, dry_run: bool) -> String {
     let size = format_bytes(total_bytes);
     let secs = elapsed.as_secs_f64();
     let suffix = if dry_run { " (dry-run)" } else { "" };
-    format!("Total space reclaimed: {size} in {secs:.1}s{suffix}")
+    format!("Logical bytes: {size} in {secs:.1}s{suffix}")
         .bold()
         .to_string()
 }
@@ -76,8 +77,8 @@ pub struct JsonReport {
     pub mode: String,
     /// Whether no disk modifications were performed.
     pub dry_run: bool,
-    /// Total bytes measured (in dry-run) or reclaimed.
-    pub total_reclaimed_bytes: u64,
+    /// Unique logical bytes previewed or deleted. Trash moves contribute zero.
+    pub logical_bytes: u64,
     /// Wall-clock duration in seconds.
     pub elapsed_secs: f64,
     /// Per-target results, including skipped or failed targets.
@@ -99,7 +100,7 @@ pub fn render_json_report(
     let report = JsonReport {
         mode: mode_label.to_string(),
         dry_run: mode == DeleteMode::DryRun,
-        total_reclaimed_bytes: total_bytes,
+        logical_bytes: total_bytes,
         elapsed_secs: elapsed.as_secs_f64(),
         results: results.to_vec(),
     };
@@ -139,7 +140,7 @@ pub fn format_unix_utc(timestamp_unix: u64) -> String {
 /// Renders a human-readable cleanup history summary and recent runs table.
 pub fn render_history_report(entries: &[HistoryEntry], summary: &HistorySummary) -> String {
     let mut out = format!(
-        "Total reclaimed: {}\nLast 30 days:    {}\nCleanup runs:    {}",
+        "Logical bytes: {}\nLast 30 days:    {}\nCleanup runs:    {}",
         format_bytes(summary.total_bytes),
         format_bytes(summary.last_30_days_bytes),
         summary.run_count,
@@ -154,7 +155,7 @@ pub fn render_history_report(entries: &[HistoryEntry], summary: &HistorySummary)
     table
         .load_preset(UTF8_FULL)
         .apply_modifier(UTF8_ROUND_CORNERS);
-    table.set_header(["Date (UTC)", "Mode", "Items", "Reclaimed"]);
+    table.set_header(["Date (UTC)", "Mode", "Items", "Logical size"]);
 
     for entry in entries.iter().rev().take(10) {
         table.add_row(vec![
@@ -262,12 +263,12 @@ mod tests {
     #[test]
     fn footer_formats_reclaimed_total_and_elapsed() {
         let footer = format_footer(1_500_000_000, Duration::from_secs_f64(1.25), false);
-        assert!(footer.contains("Total space reclaimed:"));
+        assert!(footer.contains("Logical bytes:"));
         assert!(footer.contains("in 1.2s") || footer.contains("in 1.3s"));
         assert!(!footer.contains("(dry-run)"));
 
         let dry_footer = format_footer(1_500_000_000, Duration::from_secs_f64(1.25), true);
-        assert!(dry_footer.contains("Total space reclaimed:"));
+        assert!(dry_footer.contains("Logical bytes:"));
         assert!(dry_footer.contains("(dry-run)"));
     }
 
@@ -334,7 +335,7 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["mode"], "dry-run");
         assert_eq!(parsed["dry_run"], true);
-        assert_eq!(parsed["total_reclaimed_bytes"], 4096);
+        assert_eq!(parsed["logical_bytes"], 4096);
         assert!((parsed["elapsed_secs"].as_f64().unwrap() - 1.25).abs() < 1e-6);
         assert_eq!(parsed["results"].as_array().unwrap().len(), 2);
         assert_eq!(parsed["results"][0]["status"], "DryRun");
@@ -366,7 +367,7 @@ mod tests {
     fn render_history_report_and_json_cover_empty_and_populated_cases() {
         let empty_summary = HistorySummary::default();
         let empty_report = render_history_report(&[], &empty_summary);
-        assert!(empty_report.contains("Total reclaimed: 0 B"));
+        assert!(empty_report.contains("Logical bytes: 0 B"));
         assert!(empty_report.contains("Last 30 days:    0 B"));
         assert!(empty_report.contains("Cleanup runs:    0"));
         assert!(empty_report.contains("No cleanup runs recorded yet."));

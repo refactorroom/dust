@@ -17,6 +17,9 @@ private let ocean = Color(red: 0.01, green: 0.39, blue: 0.76)
 private let muted = Color(red: 0.29, green: 0.38, blue: 0.47)
 
 extension Cache {
+    var bulkItems: [Cache] {
+        (parts.isEmpty ? [self] : parts).filter { $0.eligible && !$0.individual }
+    }
     var style: (symbol: String, detail: String, color: Color) {
         switch name {
         case "Rust Cargo Cache": return ("shippingbox", "Registry packages and Git sources", Color(red: 0.86, green: 0.39, blue: 0.19))
@@ -26,7 +29,7 @@ extension Cache {
         case "Yarn Cache": return ("archivebox", "Downloaded JavaScript packages", .blue)
         case "Xcode DerivedData": return ("hammer", "Build products and indexes", ocean)
         case "Homebrew Cache": return ("arrow.down.to.line", "Downloaded formulas and bottles", Color(red: 0.77, green: 0.55, blue: 0.12))
-        default: return ("cube", "Downloaded iOS dependencies", Color(red: 0.02, green: 0.62, blue: 0.65))
+        default: return ("cube", eligible ? "Review before deletion" : "Inspect cache details", Color(red: 0.02, green: 0.62, blue: 0.65))
         }
     }
 }
@@ -40,7 +43,11 @@ struct Dashboard: View {
 
     @LocalState private var cleaner = Cleaner()
     @LocalState private var caches: [Cache] = []
-    @LocalState private var pending: [Cache] = []
+    @LocalState private var pending: Review?
+    @LocalState private var reviewedRows: [Cache] = []
+    @LocalState private var setup = false
+    @LocalState private var setupConfirmed = false
+    @AppStorage("openedFullDiskAccess") private var openedSettings = false
     @LocalState private var busy = true
     @LocalState private var status = "Scanning caches…"
     @LocalState private var failure: String?
@@ -51,20 +58,38 @@ struct Dashboard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @MainActor
-    private func refresh(_ selection: [Cache] = []) async {
+    private func prepare(_ selection: [Cache], bulk: Bool = false) async {
+        guard setupConfirmed else { setup = true; return }
+        let rows = selection.flatMap { $0.parts.isEmpty ? [$0] : $0.parts }
+            .filter { $0.eligible && (!bulk || !$0.individual) }
+        guard !rows.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let review = try await cleaner.preview(rows)
+            reviewedRows = rows
+            pending = review
+        } catch {
+            failure = "Review expired. Rescan before cleaning."
+        }
+    }
+
+    @MainActor
+    private func refresh(_ selection: Review? = nil) async {
+        pending = nil
         hovered = nil
         busy = true
         defer { busy = false }
-        status = selection.isEmpty ? "Scanning caches…" : "Moving files to Trash…"
+        status = selection == nil ? "Scanning caches…" : "Permanently deleting reviewed items…"
         do {
             var message = ""
-            if !selection.isEmpty {
+            if let selection {
                 let results = try await cleaner.run(selection)
                 let errors = results.filter { !$0.error.isEmpty }
                 if !errors.isEmpty {
                     failure = errors.map { "\($0.name) — \($0.error)" }.joined(separator: "\n")
                 }
-                message = "Moved \(size(results.total)) to Trash"
+                message = "Deleted \(results.count - errors.count) of \(results.count) items"
             }
             let items = try await cleaner.run().grouped
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) {
@@ -105,11 +130,11 @@ struct Dashboard: View {
                         .contentTransition(reduceMotion ? .identity : .numericText(value: Double(caches.total)))
                 }
                 Spacer()
-                Button { pending = caches } label: {
-                    Label("Clean All", systemImage: "trash").fontWeight(.semibold)
+                Button { Task { await prepare(caches, bulk: true) } } label: {
+                    Label("Review Cleanup", systemImage: "trash").fontWeight(.semibold)
                         .padding(.horizontal, 9).padding(.vertical, 4)
                 }.buttonStyle(.borderedProminent).tint(ocean).controlSize(.large)
-                    .disabled(busy || caches.isEmpty)
+                    .disabled(busy || !caches.contains { !$0.bulkItems.isEmpty })
             }.padding(.vertical, 13)
             chart.padding(.bottom, 20)
 
@@ -143,19 +168,52 @@ struct Dashboard: View {
                 }
             }
             Divider()
-            Label("Files move to Trash. Empty Trash to free disk space.", systemImage: "trash")
+            Button { setup = true } label: {
+                Label(setupConfirmed ? "Permanent deletion • Review Full Disk Access" : "Set up Full Disk Access to clean caches", systemImage: "lock.shield")
+            }.buttonStyle(.plain)
                 .foregroundStyle(muted).font(.callout).padding(.vertical, 12)
         }
         .padding(.horizontal, 28).frame(minWidth: 550, minHeight: 450)
         .foregroundStyle(ink).background(Color(red: 0.965, green: 0.982, blue: 1))
         .task { await refresh() }
-        .alert("Move \(size(pending.total)) to Trash?", isPresented: Binding(
-            get: { !pending.isEmpty }, set: { if !$0 { pending = [] } }
-        ), presenting: pending) { items in
+        .alert("Set up Full Disk Access", isPresented: $setup) {
+            Button("Open System Settings") {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"),
+                   NSWorkspace.shared.open(url) { openedSettings = true }
+            }
+            if openedSettings {
+                Button("I enabled Full Disk Access") {
+                    setupConfirmed = true
+                    Task { await refresh() }
+                }
+            }
             Button("Cancel", role: .cancel) {}
-            Button("Move to Trash", role: .destructive) { Task { await refresh(items) } }
-        } message: { items in
-            Text(items.map(\.name).joined(separator: ", ") + ". Your tools may need to rebuild or download these files again.")
+        } message: {
+            Text("In Privacy & Security → Full Disk Access, add and enable Dust, then reopen it. This grants broad access to private files. Confirm setup manually before cleanup. Dust will still check each cache.")
+        }
+        .sheet(item: $pending) { review in
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Permanently delete \(review.count) items (\(size(review.bytes)))?")
+                    .font(.title2.bold())
+                Text("This cannot be undone. Files bypass Trash.").foregroundStyle(.red)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(reviewedRows) { row in
+                            Text(row.name + " · " + size(row.bytes)).fontWeight(.medium)
+                            Text(row.impact).foregroundStyle(.secondary).textSelection(.enabled)
+                            Divider()
+                        }
+                    }
+                }.frame(maxHeight: 340)
+                HStack {
+                    Spacer()
+                    Button("Cancel", role: .cancel) { pending = nil }.keyboardShortcut(.cancelAction)
+                    Button("Permanently Delete", role: .destructive) {
+                        pending = nil
+                        Task { await refresh(review) }
+                    }.buttonStyle(.borderedProminent).tint(.red)
+                }
+            }.padding(24).frame(width: 520)
         }
         .alert("Dust couldn’t finish", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK", role: .cancel) {}
@@ -230,10 +288,11 @@ struct Dashboard: View {
     }
 
     private func cleanButton(_ cache: Cache) -> some View {
-        Button("Clean") { pending = [cache] }
+        Button("Clean") { Task { await prepare([cache], bulk: !cache.parts.isEmpty) } }
             .accessibilityLabel("Clean \(cache.name)").controlSize(.large)
             .tint(hovered == cache.id ? ocean : nil)
-            .disabled(busy || cache.bytes == 0)
+            .help(cache.impact)
+            .disabled(busy || (cache.parts.isEmpty ? !cache.eligible : cache.bulkItems.isEmpty))
     }
 
     private func summary(_ cache: Cache) -> some View {

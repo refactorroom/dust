@@ -17,9 +17,9 @@ fn create_home_tempdir() -> tempfile::TempDir {
 fn cli_projects_dry_run_prints_table_and_preserves_artifacts() {
     let tmp = create_home_tempdir();
     let proj = tmp.path().join("demo");
-    std::fs::create_dir_all(proj.join("target")).unwrap();
+    std::fs::create_dir_all(proj.join("target/debug")).unwrap();
     std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
-    std::fs::write(proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+    std::fs::write(proj.join("target/debug/blob.rlib"), vec![0u8; 4096]).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env("HOME", tmp.path())
@@ -36,26 +36,28 @@ fn cli_projects_dry_run_prints_table_and_preserves_artifacts() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Target"), "stdout:\n{stdout}");
     assert!(stdout.contains("Dry-Run"), "stdout:\n{stdout}");
-    assert!(
-        stdout.contains("Total space reclaimed:"),
-        "stdout:\n{stdout}"
-    );
-    assert!(proj.join("target/blob").exists());
+    assert!(stdout.contains("Logical bytes:"), "stdout:\n{stdout}");
+    assert!(proj.join("target/debug/blob.rlib").exists());
 }
 
 #[test]
 fn cli_projects_yes_deletes_artifacts_and_reports_freed() {
     let tmp = create_home_tempdir();
     let proj = tmp.path().join("demo");
-    std::fs::create_dir_all(proj.join("target")).unwrap();
+    std::fs::create_dir_all(proj.join("target/debug")).unwrap();
     std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
-    std::fs::write(proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+    std::fs::write(proj.join("target/debug/blob.rlib"), vec![0u8; 4096]).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env("HOME", tmp.path())
         .env("USERPROFILE", tmp.path())
         .env("DUST_HISTORY_FILE", tmp.path().join("history.jsonl"))
-        .args(["--projects", tmp.path().to_str().unwrap(), "--yes"])
+        .args([
+            "--projects",
+            tmp.path().to_str().unwrap(),
+            "--permanent",
+            "--yes",
+        ])
         .output()
         .unwrap();
 
@@ -67,11 +69,8 @@ fn cli_projects_yes_deletes_artifacts_and_reports_freed() {
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("Target"), "stdout:\n{stdout}");
     assert!(stdout.contains("Project"), "stdout:\n{stdout}");
-    assert!(stdout.contains("Freed"), "stdout:\n{stdout}");
-    assert!(
-        stdout.contains("Total space reclaimed:"),
-        "stdout:\n{stdout}"
-    );
+    assert!(stdout.contains("Deleted"), "stdout:\n{stdout}");
+    assert!(stdout.contains("Logical bytes:"), "stdout:\n{stdout}");
     assert!(!proj.join("target").exists());
 }
 
@@ -79,9 +78,9 @@ fn cli_projects_yes_deletes_artifacts_and_reports_freed() {
 fn cli_projects_declined_confirmation_preserves_artifacts() {
     let tmp = create_home_tempdir();
     let proj = tmp.path().join("demo");
-    std::fs::create_dir_all(proj.join("target")).unwrap();
+    std::fs::create_dir_all(proj.join("target/debug")).unwrap();
     std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
-    std::fs::write(proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+    std::fs::write(proj.join("target/debug/blob.rlib"), vec![0u8; 4096]).unwrap();
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env("HOME", tmp.path())
@@ -96,14 +95,9 @@ fn cli_projects_declined_confirmation_preserves_artifacts() {
     child.stdin.take().unwrap().write_all(b"n\n").unwrap();
     let output = child.wait_with_output().unwrap();
 
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Aborted"), "stdout:\n{stdout}");
-    assert!(proj.join("target/blob").exists());
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Noninteractive"));
+    assert!(proj.join("target/debug/blob.rlib").exists());
 }
 
 #[cfg(target_os = "macos")]
@@ -198,7 +192,7 @@ fn unsupported_macos_is_explicit() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("Target"), "flag {flag} stdout:\n{stdout}");
         assert!(
-            stdout.contains("Total space reclaimed:"),
+            stdout.contains("Logical bytes:"),
             "flag {flag} stdout:\n{stdout}"
         );
     }
@@ -237,14 +231,14 @@ fn cli_config_respects_exclude_and_custom_caches() {
     let ws = home.path().join("ws");
 
     let keep_proj = ws.join("keep-proj");
-    std::fs::create_dir_all(keep_proj.join("target")).unwrap();
+    std::fs::create_dir_all(keep_proj.join("target/debug")).unwrap();
     std::fs::write(keep_proj.join("Cargo.toml"), "[package]").unwrap();
-    std::fs::write(keep_proj.join("target/blob"), vec![0u8; 2048]).unwrap();
+    std::fs::write(keep_proj.join("target/debug/blob.rlib"), vec![0u8; 2048]).unwrap();
 
     let clean_proj = ws.join("clean-proj");
-    std::fs::create_dir_all(clean_proj.join("target")).unwrap();
+    std::fs::create_dir_all(clean_proj.join("target/debug")).unwrap();
     std::fs::write(clean_proj.join("Cargo.toml"), "[package]").unwrap();
-    std::fs::write(clean_proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+    std::fs::write(clean_proj.join("target/debug/blob.rlib"), vec![0u8; 4096]).unwrap();
 
     let custom_dir = home.path().join("my-tool-cache");
     std::fs::create_dir_all(&custom_dir).unwrap();
@@ -328,8 +322,8 @@ path = "~/my-tool-cache"
     assert!(stdout.contains("clean-proj"), "stdout:\n{stdout}");
     assert!(!stdout.contains("keep-proj"), "stdout:\n{stdout}");
     assert!(stdout.contains("Dry-Run"), "stdout:\n{stdout}");
-    assert!(keep_proj.join("target/blob").exists());
-    assert!(clean_proj.join("target/blob").exists());
+    assert!(keep_proj.join("target/debug/blob.rlib").exists());
+    assert!(clean_proj.join("target/debug/blob.rlib").exists());
     assert!(custom_dir.join("cached.bin").exists());
 }
 
@@ -464,9 +458,9 @@ fn cli_unsafe_custom_cache_reports_error_in_dry_run() {
 fn cli_projects_dry_run_json_outputs_valid_json() {
     let tmp = create_home_tempdir();
     let proj = tmp.path().join("demo");
-    std::fs::create_dir_all(proj.join("target")).unwrap();
+    std::fs::create_dir_all(proj.join("target/debug")).unwrap();
     std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
-    std::fs::write(proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+    std::fs::write(proj.join("target/debug/blob.rlib"), vec![0u8; 4096]).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env("HOME", tmp.path())
@@ -495,14 +489,14 @@ fn cli_projects_dry_run_json_outputs_valid_json() {
         .unwrap_or_else(|e| panic!("invalid JSON ({e}):\n{stdout}"));
     assert_eq!(report["dry_run"], true);
     assert_eq!(report["mode"], "dry-run");
-    assert_eq!(report["total_reclaimed_bytes"], 4096);
+    assert_eq!(report["logical_bytes"], 4096);
     assert!(report["elapsed_secs"].as_f64().is_some());
     let results = report["results"].as_array().unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0]["category"], "Project");
     assert_eq!(results[0]["bytes"], 4096);
     assert_eq!(results[0]["status"], "DryRun");
-    assert!(proj.join("target/blob").exists());
+    assert!(proj.join("target/debug/blob.rlib").exists());
 }
 
 #[test]
@@ -531,7 +525,7 @@ fn cli_json_with_skipped_cleaners_emits_no_skip_stdout_noise() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|e| panic!("invalid JSON ({e}):\n{stdout}"));
     assert_eq!(report["dry_run"], true);
-    assert_eq!(report["total_reclaimed_bytes"], 0);
+    assert_eq!(report["logical_bytes"], 0);
     let results = report["results"].as_array().unwrap();
     assert!(!results.is_empty());
     assert!(results.iter().any(|r| r["status"]["Skipped"].is_string()));
@@ -541,9 +535,9 @@ fn cli_json_with_skipped_cleaners_emits_no_skip_stdout_noise() {
 fn cli_json_destructive_without_yes_fails_cleanly_without_prompt() {
     let tmp = create_home_tempdir();
     let proj = tmp.path().join("demo");
-    std::fs::create_dir_all(proj.join("target")).unwrap();
+    std::fs::create_dir_all(proj.join("target/debug")).unwrap();
     std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
-    std::fs::write(proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+    std::fs::write(proj.join("target/debug/blob.rlib"), vec![0u8; 4096]).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env("HOME", tmp.path())
@@ -563,16 +557,16 @@ fn cli_json_destructive_without_yes_fails_cleanly_without_prompt() {
         stderr.contains("--json requires --dry-run or --yes when deleting items"),
         "stderr:\n{stderr}"
     );
-    assert!(proj.join("target/blob").exists());
+    assert!(proj.join("target/debug/blob.rlib").exists());
 }
 
 #[test]
 fn cli_json_with_yes_deletes_and_reports_freed_json() {
     let tmp = create_home_tempdir();
     let proj = tmp.path().join("demo");
-    std::fs::create_dir_all(proj.join("target")).unwrap();
+    std::fs::create_dir_all(proj.join("target/debug")).unwrap();
     std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
-    std::fs::write(proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+    std::fs::write(proj.join("target/debug/blob.rlib"), vec![0u8; 4096]).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_dust"))
         .env("HOME", tmp.path())
@@ -581,6 +575,7 @@ fn cli_json_with_yes_deletes_and_reports_freed_json() {
         .args([
             "--projects",
             tmp.path().to_str().unwrap(),
+            "--permanent",
             "--yes",
             "--json",
         ])
@@ -595,8 +590,8 @@ fn cli_json_with_yes_deletes_and_reports_freed_json() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["dry_run"], false);
     assert_eq!(report["mode"], "permanent");
-    assert_eq!(report["total_reclaimed_bytes"], 4096);
-    assert_eq!(report["results"][0]["status"], "Freed");
+    assert_eq!(report["logical_bytes"], 4096);
+    assert_eq!(report["results"][0]["status"], "Deleted");
     assert!(!proj.join("target").exists());
 }
 
@@ -631,9 +626,9 @@ fn cli_json_without_targets_fails_cleanly_without_launching_tui() {
 fn cli_history_ignores_dry_run_and_records_real_cleanups() {
     let tmp = create_home_tempdir();
     let proj = tmp.path().join("demo");
-    std::fs::create_dir_all(proj.join("target")).unwrap();
+    std::fs::create_dir_all(proj.join("target/debug")).unwrap();
     std::fs::write(proj.join("Cargo.toml"), "[package]").unwrap();
-    std::fs::write(proj.join("target/blob"), vec![0u8; 4096]).unwrap();
+    std::fs::write(proj.join("target/debug/blob.rlib"), vec![0u8; 4096]).unwrap();
 
     let history_file = tmp.path().join("history.jsonl");
     let run = |args: &[&str]| {
@@ -672,7 +667,12 @@ fn cli_history_ignores_dry_run_and_records_real_cleanups() {
     assert_eq!(dry_json["total_bytes"], 0);
 
     // Real cleanup records history.
-    let real = run(&["--projects", tmp.path().to_str().unwrap(), "--yes"]);
+    let real = run(&[
+        "--projects",
+        tmp.path().to_str().unwrap(),
+        "--permanent",
+        "--yes",
+    ]);
     assert!(
         real.status.success(),
         "stderr: {}",
@@ -683,7 +683,7 @@ fn cli_history_ignores_dry_run_and_records_real_cleanups() {
     assert!(after_real_text.status.success());
     let text_stdout = String::from_utf8_lossy(&after_real_text.stdout);
     assert!(
-        text_stdout.contains("Total reclaimed: 4 KiB"),
+        text_stdout.contains("Logical bytes: 4 KiB"),
         "stdout:\n{text_stdout}"
     );
     assert!(
@@ -744,5 +744,55 @@ fn cli_print_schedule_outputs_current_os_dry_run_template() {
             stdout.contains("Register-ScheduledTask"),
             "stdout:\n{stdout}"
         );
+    }
+}
+#[cfg(target_os = "macos")]
+#[test]
+fn desktop_review() {
+    use std::io::{BufRead, BufReader};
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join(".cargo/registry/cache/index");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("example.crate"), "123456").unwrap();
+    for stale in [true, false] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_dust"))
+            .env_clear()
+            .env("HOME", tmp.path())
+            .env("PATH", "")
+            .args(["--desktop", "--permanent", "--yes"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut reader = BufReader::new(child.stdout.take().unwrap());
+        let mut read = || {
+            let mut s = String::new();
+            reader.read_line(&mut s).unwrap();
+            serde_json::from_str::<serde_json::Value>(&s).unwrap()
+        };
+        let first = read();
+        assert_eq!(first["version"], 1);
+        let rows = first["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let id = &rows[0]["id"];
+        let input = child.stdin.as_mut().unwrap();
+        let req = serde_json::json!({"preview":[id]});
+        writeln!(input, "{req}").unwrap();
+        let old = read();
+        assert_eq!(old["bytes"], 6);
+        assert_eq!(old["mode"], "permanent");
+        writeln!(input, "{req}").unwrap();
+        let new = read();
+        assert_ne!(new["token"], old["token"]);
+        let token = if stale { &old["token"] } else { &new["token"] };
+        writeln!(input, "{}", serde_json::json!({"confirm":token})).unwrap();
+        drop(child.stdin.take());
+        if !stale {
+            let reply = read();
+            assert_eq!(reply["rows"][0]["impact"], "Deleted");
+        }
+        assert_eq!(child.wait().unwrap().success(), !stale);
+        assert_eq!(cache.exists(), stale);
+        assert!(cache.parent().unwrap().exists());
     }
 }

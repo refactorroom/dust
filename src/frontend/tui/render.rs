@@ -82,11 +82,10 @@ fn draw_top_bar(frame: &mut Frame, area: Rect, app: &TuiApp) {
     ];
 
     let free_spans = app.disk_free_bytes.map(|free| {
-        let after = free.saturating_add(app.selected_bytes());
         vec![
             Span::raw(" | Free: "),
             Span::styled(
-                format!("{} → {}", format_bytes(free), format_bytes(after)),
+                format_bytes(free),
                 Style::default()
                     .fg(Color::Green)
                     .add_modifier(Modifier::BOLD),
@@ -172,7 +171,13 @@ fn draw_checklist(frame: &mut Frame, area: Rect, app: &TuiApp) {
             active_visual_idx = Some(list_items.len());
         }
 
-        let checkbox = if item.selected { "[x]" } else { "[ ]" };
+        let checkbox = if !item.target.selectable() {
+            "[-]"
+        } else if item.selected {
+            "[x]"
+        } else {
+            "[ ]"
+        };
         let category_tag = format!("[{}]", item.target.category());
         let label_width = (area.width as usize).saturating_sub(30).clamp(8, 60);
         let display_label = truncate_label(item.target.label(), label_width);
@@ -199,7 +204,15 @@ fn draw_checklist(frame: &mut Frame, area: Rect, app: &TuiApp) {
                 Style::default().fg(Color::Yellow),
             ),
         ]);
-        list_items.push(ListItem::new(line));
+        list_items.push(ListItem::new(vec![
+            line,
+            Line::from(format!(
+                "     {:?} • {} • {}",
+                item.target.recovery(),
+                item.target.evidence(),
+                item.target.recovery().impact()
+            )),
+        ]));
     }
 
     let list = List::new(list_items)
@@ -223,7 +236,7 @@ fn draw_bottom_bar(frame: &mut Frame, area: Rect, app: &TuiApp) {
         TuiScreen::Checklist => {
             "↑/↓ nav | Space toggle | a all | / filter | s sort | o reveal | t trash | d dry-run | Enter run | q quit"
         }
-        TuiScreen::ConfirmModal => "Enter/y confirm | Esc/n cancel",
+        TuiScreen::ConfirmModal => "↑/↓ review | Enter/y confirm | Esc/n cancel",
         TuiScreen::Cleaning => "Cleaning in progress...",
         TuiScreen::Summary => "↑/↓ scroll | Enter or q to exit",
     };
@@ -235,11 +248,11 @@ fn draw_bottom_bar(frame: &mut Frame, area: Rect, app: &TuiApp) {
 }
 
 fn draw_confirm_modal(frame: &mut Frame, app: &TuiApp) {
-    let popup_area = centered_rect(60, 40, frame.area());
+    let popup_area = centered_rect(90, 85, frame.area());
     frame.render_widget(Clear, popup_area);
 
     let (mode_label, mode_color) = mode_badge(app.mode);
-    let lines = vec![
+    let mut lines = vec![
         Line::from(""),
         Line::from(vec![
             Span::raw("Items selected: "),
@@ -269,7 +282,17 @@ fn draw_confirm_modal(frame: &mut Frame, app: &TuiApp) {
         )),
     ];
 
+    if let Some((_, preview)) = &app.pending {
+        for item in preview.items() {
+            lines.push(Line::from(format!(
+                "{:?} • {}",
+                item.path().unwrap(),
+                item.recovery().impact()
+            )))
+        }
+    }
     let modal = Paragraph::new(lines)
+        .scroll((app.summary_scroll, 0))
         .block(
             Block::default()
                 .title(" Confirm Execution ")
@@ -311,14 +334,14 @@ fn draw_summary(frame: &mut Frame, area: Rect, app: &TuiApp) {
     let total_bytes: u64 = app
         .results
         .iter()
-        .filter(|r| matches!(r.status, CleanStatus::Freed | CleanStatus::DryRun))
+        .filter(|r| !matches!(r.status, CleanStatus::Skipped(_)))
         .map(|r| r.bytes)
         .sum();
 
     let mut lines = vec![
         Line::from(Span::styled(
             format!(
-                "Reclaimed: {} in {:.1}s{}",
+                "Logical bytes: {} in {:.1}s{}",
                 format_bytes(total_bytes),
                 app.elapsed.as_secs_f64(),
                 if app.mode == DeleteMode::DryRun {
@@ -340,6 +363,7 @@ fn draw_summary(frame: &mut Frame, area: Rect, app: &TuiApp) {
             CleanStatus::DryRun => ("Dry-Run".to_string(), Color::Cyan),
             CleanStatus::Skipped(reason) => (format!("Skipped ({reason})"), Color::DarkGray),
             CleanStatus::Error(err) => (format!("Error ({err})"), Color::Red),
+            other => (format!("{other:?}"), Color::Yellow),
         };
         lines.push(Line::from(vec![
             Span::styled(
@@ -395,7 +419,7 @@ mod tests {
         );
 
         let short_area = Rect::new(0, 0, 80, 14);
-        let modal = centered_rect(60, 40, short_area);
+        let modal = centered_rect(90, 85, short_area);
         assert!(modal.height >= 10);
         assert!(modal.width >= 46);
     }
@@ -417,7 +441,7 @@ mod tests {
             .map(ratatui::buffer::Cell::symbol)
             .collect();
         assert!(
-            rendered.contains("Free: 1 GiB → 1 GiB"),
+            rendered.contains("Free: 1 GiB"),
             "expected disk-free preview in top bar, got: {rendered}"
         );
         assert!(

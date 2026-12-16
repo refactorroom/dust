@@ -29,8 +29,8 @@ struct TuiItem {
 impl TuiItem {
     fn new(target: Target) -> Self {
         Self {
+            selected: target.selected(),
             target: Arc::new(target),
-            selected: true,
         }
     }
 }
@@ -133,7 +133,10 @@ struct TuiApp {
     items: Vec<TuiItem>,
     cursor: usize,
     mode: DeleteMode,
-    prefer_trash: bool,
+    cached_bytes: std::cell::Cell<Option<u64>>,
+    locked: bool,
+    pending: Option<(dust::CleanupPlan, dust::Preview)>,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
     screen: TuiScreen,
     filter_query: String,
     filter_active: bool,
@@ -154,7 +157,10 @@ impl TuiApp {
             items,
             cursor: 0,
             mode: initial_mode,
-            prefer_trash: initial_mode == DeleteMode::Trash,
+            cached_bytes: std::cell::Cell::new(None),
+            locked: initial_mode == DeleteMode::DryRun,
+            pending: None,
+            cancel: Arc::default(),
             screen: TuiScreen::Checklist,
             filter_query: String::new(),
             filter_active: false,
@@ -253,56 +259,81 @@ impl TuiApp {
 
     /// Toggles selection of the currently highlighted visible item.
     fn toggle_current(&mut self) {
+        self.cached_bytes.set(None);
         let visible = self.visible_indices();
         if let Some(&idx) = visible.get(self.cursor) {
             if let Some(item) = self.items.get_mut(idx) {
-                item.selected = !item.selected;
+                item.selected = item.target.selectable() && !item.selected;
             }
         }
     }
 
     /// Selects all visible items, or deselects all visible items if every visible item is selected.
     fn toggle_select_all(&mut self) {
+        self.cached_bytes.set(None);
         let visible = self.visible_indices();
         if visible.is_empty() {
             return;
         }
-        let all_selected = visible.iter().all(|&idx| self.items[idx].selected);
-        for idx in visible {
-            self.items[idx].selected = !all_selected;
+        let eligible: Vec<_> = visible
+            .into_iter()
+            .filter(|&i| {
+                self.items[i].target.selectable()
+                    && self.items[i].target.recovery() != dust::Recovery::Expensive
+            })
+            .collect();
+        let all = eligible.iter().all(|&i| self.items[i].selected);
+        for i in eligible {
+            self.items[i].selected = !all
         }
     }
-
-    /// Toggles between `Trash` and `Permanent` deletion modes.
+    fn change(&mut self, mode: DeleteMode) {
+        if self.locked {
+            return;
+        }
+        self.cached_bytes.set(None);
+        self.mode = mode;
+        self.pending = None;
+        for item in &mut self.items {
+            if item.target.recovery() == dust::Recovery::Expensive {
+                item.selected = false
+            }
+        }
+    }
     fn toggle_trash(&mut self) {
-        self.prefer_trash = !self.prefer_trash;
-        self.mode = if self.prefer_trash {
+        if self.mode != DeleteMode::DryRun {
+            self.change(if self.mode == DeleteMode::Trash {
+                DeleteMode::Permanent
+            } else {
+                DeleteMode::Trash
+            })
+        }
+    }
+    fn toggle_dry_run(&mut self) {
+        self.change(if self.mode == DeleteMode::DryRun {
             DeleteMode::Trash
         } else {
-            DeleteMode::Permanent
-        };
+            DeleteMode::DryRun
+        })
     }
-
-    /// Toggles `DryRun` on or off, restoring the preferred `Trash` or `Permanent` mode.
-    fn toggle_dry_run(&mut self) {
-        if self.mode == DeleteMode::DryRun {
-            self.mode = if self.prefer_trash {
-                DeleteMode::Trash
-            } else {
-                DeleteMode::Permanent
-            };
-        } else {
-            self.mode = DeleteMode::DryRun;
+    fn review(&self) -> (dust::CleanupPlan, dust::Preview) {
+        let mut p = dust::CleanupPlan::new(
+            self.items.iter().map(|i| i.target.clone()).collect(),
+            self.mode,
+        );
+        for (i, item) in self.items.iter().enumerate() {
+            p.select(i, item.selected, true)
+                .expect("policy-filtered checklist")
         }
+        let preview = p.preview();
+        (p, preview)
     }
-
-    /// Returns the total byte size of all currently selected items.
     fn selected_bytes(&self) -> u64 {
-        self.items
-            .iter()
-            .filter(|item| item.selected)
-            .map(|item| item.target.size())
-            .fold(0u64, u64::saturating_add)
+        self.cached_bytes.get().unwrap_or_else(|| {
+            let bytes = self.review().1.bytes();
+            self.cached_bytes.set(Some(bytes));
+            bytes
+        })
     }
 
     /// Returns the number of currently selected items.
@@ -325,7 +356,11 @@ impl TuiApp {
                 TuiScreen::Checklist | TuiScreen::ConfirmModal | TuiScreen::Summary => {
                     TuiAction::Quit
                 }
-                TuiScreen::Cleaning => TuiAction::None,
+                TuiScreen::Cleaning => {
+                    self.cancel
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    TuiAction::None
+                }
             };
         }
 
@@ -452,6 +487,8 @@ impl TuiApp {
             }
             KeyCode::Enter => {
                 if self.selected_count() > 0 {
+                    self.pending = Some(self.review());
+                    self.summary_scroll = 0;
                     self.screen = TuiScreen::ConfirmModal;
                 }
                 TuiAction::None
@@ -476,7 +513,21 @@ impl TuiApp {
                 self.screen = TuiScreen::Cleaning;
                 TuiAction::StartCleaning
             }
+            KeyCode::Down => {
+                self.summary_scroll = self.summary_scroll.saturating_add(1);
+                TuiAction::None
+            }
+            KeyCode::Up => {
+                self.summary_scroll = self.summary_scroll.saturating_sub(1);
+                TuiAction::None
+            }
+            KeyCode::Char('t' | 'd' | 'a' | ' ') => {
+                self.pending = None;
+                self.screen = TuiScreen::Checklist;
+                self.handle_checklist_key(code, KeyModifiers::NONE)
+            }
             KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Char('q') => {
+                self.pending = None;
                 self.screen = TuiScreen::Checklist;
                 TuiAction::None
             }
@@ -488,8 +539,30 @@ impl TuiApp {
 /// Scans global caches, custom caches, and `--projects` or configured project roots, then runs the interactive TUI.
 pub(super) fn run_tui(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
     let spinner = create_spinner("Scanning caches and project artifacts...");
-    let project_configs = cli.projects_configs(config, true);
-    let plan = Plan::scan_with_config(Caches::ALL, &config.custom_caches, &project_configs);
+    use std::io::IsTerminal;
+    anyhow::ensure!(
+        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        "Checklist requires a terminal"
+    );
+    let project_configs = cli.projects_configs(config, !cli.has_any_cleaner_flag());
+    let default_scope = !cli.has_any_cleaner_flag() && cli.projects.is_none();
+    let plan = Plan::scan_with_config(
+        if default_scope {
+            Caches::ALL
+        } else {
+            cli.caches()
+        },
+        if default_scope || cli.all {
+            &config.custom_caches
+        } else {
+            &[]
+        },
+        &project_configs,
+    )
+    .with_exclusions(&config.exclude);
+    for r in &plan.skipped {
+        crate::ui::print_skip(&r.target, &format!("{:?}", r.status))
+    }
     let items = plan.targets.into_iter().map(TuiItem::new).collect();
 
     spinner.finish_and_clear();
@@ -525,18 +598,14 @@ pub(super) fn run_tui(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
                         let _ = dust::reveal_in_file_manager(&path);
                     }
                     TuiAction::StartCleaning => {
-                        let selected: Vec<_> = app
-                            .items
-                            .iter()
-                            .filter(|i| i.selected)
-                            .map(|i| Arc::clone(&i.target))
-                            .collect();
+                        let (plan, preview) = app.pending.take().expect("review before execution");
                         app.progress_done = 0;
-                        app.progress_total = selected.len();
+                        app.progress_total = preview.count();
                         app.current_label.clear();
                         app.results.clear();
                         app.summary_scroll = 0;
-                        progress_rx = Some(spawn_cleaning_worker(selected, app.mode));
+                        progress_rx =
+                            Some(spawn_cleaning_worker(plan, preview, app.cancel.clone()));
                     }
                     TuiAction::None => {}
                 }
@@ -548,17 +617,25 @@ pub(super) fn run_tui(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
 }
 
 fn spawn_cleaning_worker(
-    selected: Vec<Arc<Target>>,
-    mode: DeleteMode,
+    mut plan: dust::CleanupPlan,
+    preview: dust::Preview,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
 ) -> mpsc::Receiver<CleanProgress> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let start = Instant::now();
-        for target in selected {
-            let _ = tx.send(CleanProgress::Started {
-                label: target.label().to_owned(),
-            });
-            let result = target.execute(mode);
+        let _ = tx.send(CleanProgress::Started {
+            label: preview.items().next().unwrap().label().into(),
+        });
+        let results = if preview.mode() == DeleteMode::DryRun {
+            preview.dry_results()
+        } else {
+            let Ok(c) = plan.confirm(&preview) else {
+                return;
+            };
+            c.execute(&cancel)
+        };
+        for result in results {
             let _ = tx.send(CleanProgress::ItemDone { result });
         }
         let _ = tx.send(CleanProgress::Finished {
@@ -579,9 +656,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         for (index, size) in sizes.iter().enumerate() {
             let project = root.path().join(index.to_string());
-            std::fs::create_dir_all(project.join("target")).unwrap();
+            std::fs::create_dir_all(project.join("target/debug")).unwrap();
             std::fs::write(project.join("Cargo.toml"), "[package]").unwrap();
-            std::fs::write(project.join("target/blob"), vec![0; *size]).unwrap();
+            std::fs::write(project.join("target/debug/blob.rlib"), vec![0; *size]).unwrap();
         }
         let config = ScanConfig {
             root: root.path().to_owned(),
@@ -601,15 +678,27 @@ mod tests {
     fn worker_reports_a_missing_target_then_finishes() {
         let (root, items) = project_items(&[10]);
         root.close().unwrap();
-        let rx = spawn_cleaning_worker(vec![Arc::clone(&items[0].target)], DeleteMode::DryRun);
+        let (plan, preview) = TuiApp::new(items, DeleteMode::Trash).review();
+        let rx = spawn_cleaning_worker(plan, preview, Arc::default());
         let messages: Vec<_> = rx.into_iter().collect();
         assert!(matches!(messages.as_slice(), [
             CleanProgress::Started { label },
-            CleanProgress::ItemDone { result: CleanResult { status: CleanStatus::Error(_), .. } },
+            CleanProgress::ItemDone { result: CleanResult { status: CleanStatus::Skipped(_), .. } },
             CleanProgress::Finished { .. },
         ] if std::path::Path::new(label) == std::path::Path::new("0/target")));
     }
 
+    #[test]
+    fn toggle_invalidates_review() {
+        let (_root, items) = project_items(&[100]);
+        let mut app = TuiApp::new(items, DeleteMode::Permanent);
+        app.toggle_dry_run();
+        app.toggle_dry_run();
+        assert_eq!(app.mode, DeleteMode::Trash);
+        app.handle_key(KeyCode::Enter);
+        app.handle_key(KeyCode::Char('t'));
+        assert_eq!(app.screen, TuiScreen::Checklist);
+    }
     #[test]
     fn tui_state_transitions_navigation_selection_and_modes() {
         let (_root, mut items) = project_items(&[1000, 2000]);
@@ -764,9 +853,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         for (name, size) in specs {
             let project = root.path().join(name);
-            std::fs::create_dir_all(project.join("target")).unwrap();
+            std::fs::create_dir_all(project.join("target/debug")).unwrap();
             std::fs::write(project.join("Cargo.toml"), "[package]").unwrap();
-            std::fs::write(project.join("target/blob"), vec![0; *size]).unwrap();
+            std::fs::write(project.join("target/debug/blob.rlib"), vec![0; *size]).unwrap();
         }
         let config = ScanConfig {
             root: root.path().to_owned(),
@@ -827,9 +916,9 @@ mod tests {
         let project_root = tempfile::tempdir().unwrap();
         for (name, size) in [("alpha", 100usize), ("zeta", 500)] {
             let project = project_root.path().join(name);
-            std::fs::create_dir_all(project.join("target")).unwrap();
+            std::fs::create_dir_all(project.join("target/debug")).unwrap();
             std::fs::write(project.join("Cargo.toml"), "[package]").unwrap();
-            std::fs::write(project.join("target/blob"), vec![0u8; size]).unwrap();
+            std::fs::write(project.join("target/debug/blob.rlib"), vec![0u8; size]).unwrap();
         }
         let home = dirs::home_dir().expect("home directory required for custom cache test");
         let custom_root = tempfile::Builder::new()

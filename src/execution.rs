@@ -1,0 +1,249 @@
+use crate::{
+    policy::{self, Snapshot},
+    CleanResult, CleanStatus, ConfirmedPlan, DeleteMode,
+};
+use std::{
+    io,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+impl ConfirmedPlan {
+    pub fn execute(self, cancel: &AtomicBool) -> Vec<CleanResult> {
+        self.run(cancel, crate::recycle::move_item)
+    }
+    fn run(
+        self,
+        cancel: &AtomicBool,
+        mut trash: impl FnMut(&Snapshot) -> io::Result<String>,
+    ) -> Vec<CleanResult> {
+        let mut deleted = std::collections::HashSet::new();
+        self.0
+            .items()
+            .map(|t| {
+                let s = t.snapshot.as_ref().expect("confirmed item");
+                let mut bytes = 0;
+                let stopped = || cancel.load(Ordering::Relaxed) || self.1.load(Ordering::Acquire);
+                let status = if stopped() {
+                    CleanStatus::Cancelled
+                } else if !s.valid() {
+                    CleanStatus::Skipped("identity, ownership, evidence or contents changed".into())
+                } else {
+                    let result = match self.0.mode() {
+                        DeleteMode::Trash => trash(s).map(CleanStatus::Moved),
+                        DeleteMode::Permanent => delete(s, stopped, |item| {
+                            if !item.dir && deleted.insert(item.id) {
+                                bytes += item.len;
+                            }
+                        })
+                        .map(|()| CleanStatus::Deleted),
+                        DeleteMode::DryRun => unreachable!(),
+                    };
+                    result.unwrap_or_else(|e| {
+                        if e.kind() == io::ErrorKind::Interrupted {
+                            CleanStatus::Cancelled
+                        } else if bytes > 0 {
+                            CleanStatus::Error(format!(
+                                "Partial deletion ({bytes} logical bytes deleted): {e}"
+                            ))
+                        } else {
+                            CleanStatus::Error(e.to_string())
+                        }
+                    })
+                };
+                CleanResult {
+                    target: s.path.display().to_string(),
+                    category: t.category(),
+                    status,
+                    bytes,
+                }
+            })
+            .collect()
+    }
+}
+
+// Never recursively delete an open-ended directory. A late addition makes
+// removal of its parent fail, even after earlier reviewed files were removed.
+fn delete(
+    s: &Snapshot,
+    stopped: impl Fn() -> bool,
+    mut done: impl FnMut(&policy::Stamp),
+) -> io::Result<()> {
+    let mut run = |base: &Path| {
+        for (rel, expected) in s.entries.iter().rev() {
+            if stopped() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let path = if rel.as_os_str().is_empty() {
+                base.to_owned()
+            } else {
+                base.join(rel)
+            };
+            let current = policy::stamp(&path)?;
+            if current.id != expected.id
+                || current.dir != expected.dir
+                || (!current.dir && current != *expected)
+            {
+                return Err(io::Error::other("item changed during deletion"));
+            }
+            #[cfg(unix)]
+            remove(&path, expected, rel.parent().map(|r| s.entries[r].id))?;
+            #[cfg(windows)]
+            remove(&path, expected)?;
+            done(expected);
+        }
+        Ok(())
+    };
+    #[cfg(windows)]
+    {
+        run(&s.path)
+    }
+    #[cfg(unix)]
+    {
+        // Claim the name atomically in a private sibling. Never let TempDir
+        // recursively remove a swapped-in tree, even on unwind or failure.
+        let parent = s.path.parent().unwrap();
+        let stage = tempfile::Builder::new()
+            .prefix(".dust-")
+            .tempdir_in(parent)?
+            .keep();
+        let claimed = stage.join("reviewed");
+        let result = (|| {
+            if policy::parents(&s.path)? != s.ancestors {
+                return Err(io::Error::other("parent changed"));
+            }
+            crate::recycle::exclusive(&s.path, &claimed)?;
+            let result = if s.matches_tree(&claimed) {
+                run(&claimed)
+            } else {
+                Err(io::Error::other("claimed tree changed"))
+            };
+            if result.is_err() {
+                crate::recycle::exclusive(&claimed, &s.path).map_err(|e| {
+                    io::Error::other(format!("restore collision, retained at {claimed:?}: {e}"))
+                })?;
+            }
+            result
+        })();
+        let _ = std::fs::remove_dir(stage);
+        result
+    }
+}
+#[cfg(unix)]
+fn remove(p: &Path, expected: &policy::Stamp, parent: Option<(u64, u64)>) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::{
+        ffi::CString,
+        os::{fd::AsRawFd, unix::ffi::OsStrExt},
+    };
+    let dir = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(p.parent().unwrap())?;
+    if let Some(id) = parent {
+        if crate::measure::identity(p.parent().unwrap(), &dir.metadata()?)? != id {
+            return Err(io::Error::other("directory changed"));
+        }
+    }
+    let name = CString::new(p.file_name().unwrap().as_bytes())?;
+    let mut stat = std::mem::MaybeUninit::uninit();
+    // SAFETY: dir and the terminated name live through both calls. Read the
+    // returned stat only after a successful no-follow lookup.
+    unsafe {
+        if libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let st = stat.assume_init();
+        #[allow(clippy::unnecessary_cast)]
+        if (st.st_dev as u64, st.st_ino as u64) != expected.id {
+            return Err(io::Error::other("entry replaced"));
+        }
+        if libc::unlinkat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            if expected.dir { libc::AT_REMOVEDIR } else { 0 },
+        ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+#[cfg(windows)]
+fn remove(p: &Path, expected: &policy::Stamp) -> io::Result<()> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let file = std::fs::OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(p)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: both operations address the same live handle and sized buffers.
+    unsafe {
+        if GetFileInformationByHandle(file.as_raw_handle(), &mut info) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || (
+                info.dwVolumeSerialNumber as u64,
+                ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+            ) != expected.id
+        {
+            return Err(io::Error::other("entry replaced"));
+        }
+        let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+        if SetFileInformationByHandle(
+            file.as_raw_handle(),
+            FileDispositionInfo,
+            (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+            std::mem::size_of_val(&disposition) as u32,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn partial_batch() {
+        let t = tempfile::tempdir().unwrap();
+        for d in ["a", "b"] {
+            let root = t.path().join(d);
+            std::fs::create_dir_all(root.join("target/debug")).unwrap();
+            std::fs::write(root.join("Cargo.toml"), "[package]").unwrap();
+            std::fs::write(root.join("target/debug/liba.rlib"), "123456").unwrap();
+        }
+        let mut p = crate::Plan::scan(
+            Default::default(),
+            Some(&crate::ScanConfig {
+                root: t.path().into(),
+                aggressive: false,
+                older_than_days: None,
+                excludes: vec![],
+            }),
+        )
+        .review(DeleteMode::Trash);
+        let moved = t.path().join("moved");
+        let results = p.confirm(&p.preview()).unwrap().run(&false.into(), |s| {
+            if moved.exists() {
+                return Err(io::Error::other("backend unavailable"));
+            }
+            std::fs::rename(&s.path, &moved)?;
+            Ok(String::new())
+        });
+        assert!(matches!(results[0].status, CleanStatus::Moved(_)));
+        assert!(matches!(results[1].status, CleanStatus::Error(_)));
+        assert!(Path::new(&results[1].target).exists());
+        assert_eq!(results.iter().map(|r| r.bytes).sum::<u64>(), 0);
+    }
+}
