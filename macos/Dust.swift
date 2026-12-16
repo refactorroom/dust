@@ -45,9 +45,7 @@ struct Dashboard: View {
     @LocalState private var caches: [Cache] = []
     @LocalState private var pending: Review?
     @LocalState private var reviewedRows: [Cache] = []
-    @LocalState private var setup = false
-    @LocalState private var setupConfirmed = false
-    @AppStorage("openedFullDiskAccess") private var openedSettings = false
+    @LocalState private var showingAccessHelp = false
     @LocalState private var busy = true
     @LocalState private var status = "Scanning caches…"
     @LocalState private var failure: String?
@@ -59,7 +57,6 @@ struct Dashboard: View {
 
     @MainActor
     private func prepare(_ selection: [Cache], bulk: Bool = false) async {
-        guard setupConfirmed else { setup = true; return }
         let rows = selection.flatMap { $0.parts.isEmpty ? [$0] : $0.parts }
             .filter { $0.eligible && (!bulk || !$0.individual) }
         guard !rows.isEmpty else { return }
@@ -161,28 +158,23 @@ struct Dashboard: View {
                 }
             }
             Divider()
-            Button { setup = true } label: {
-                Label(setupConfirmed ? "Permanent deletion • Review Full Disk Access" : "Set up Full Disk Access to clean caches", systemImage: "lock.shield")
+            Button { showingAccessHelp = true } label: {
+                Label("Full Disk Access Help", systemImage: "lock.shield")
             }.buttonStyle(.plain)
                 .foregroundStyle(muted).font(.callout).padding(.vertical, 12)
         }
         .padding(.horizontal, 28).frame(minWidth: 550, minHeight: 450)
         .foregroundStyle(ink).background(Color(red: 0.965, green: 0.982, blue: 1))
         .task { await refresh() }
-        .alert("Set up Full Disk Access", isPresented: $setup) {
+        .alert("Full Disk Access Help", isPresented: $showingAccessHelp) {
             Button("Open System Settings") {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"),
-                   NSWorkspace.shared.open(url) { openedSettings = true }
-            }
-            if openedSettings {
-                Button("I enabled Full Disk Access") {
-                    setupConfirmed = true
-                    Task { await refresh() }
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                    NSWorkspace.shared.open(url)
                 }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("In Privacy & Security → Full Disk Access, add and enable Dust, then reopen it. This grants broad access to private files. Confirm setup manually before cleanup. Dust will still check each cache.")
+            Text("If a cache reports an access issue, you can enable Dust in Privacy & Security → Full Disk Access. This grants broad access to private files. Reopen Dust or rescan after changing the setting.")
         }
         .sheet(item: $pending) { review in
             VStack(alignment: .leading, spacing: 14) {

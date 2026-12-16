@@ -20,7 +20,7 @@ See which developer caches take up the most space on **macOS**, **Linux**, and *
 
 On an Apple Silicon Mac running macOS 14 or later, open `Dust-0.3.0-macOS-arm64.pkg` and follow the steps in Installer. Quit Dust first if you are upgrading. The package installs `/Applications/Dust.app` and leaves your caches and shell commands alone.
 
-The app opens with a global scan. Before cleaning, use **Set up Full Disk Access** to open System Settings, add and enable Dust in Privacy & Security → Full Disk Access, then reopen the app and confirm setup. This is a manual acknowledgement. Dust does not verify the system toggle or grant itself permission. Full Disk Access grants broad access to private files. Actual access, ownership and scope checks still apply. **Permanently Delete** bypasses Trash and cannot be undone. Cancel to keep the files.
+The app opens with a global scan. Review Cleanup opens a preview for eligible caches. If a cache reports an access issue, **Full Disk Access Help** explains how to open System Settings. Enabling Full Disk Access grants broad access to private files. Reopen Dust or rescan after changing the setting. Actual access, ownership and scope checks still apply. **Permanently Delete** bypasses Trash and cannot be undone. Cancel to keep the files.
 
 The local installer is unsigned and has not been notarized by Apple. If macOS blocks it, you can build the app from source.
 

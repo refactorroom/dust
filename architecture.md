@@ -61,7 +61,7 @@ The default `frontend` feature enables the executable and its presentation depen
 
 ## Desktop protocol
 
-[Swift](macos/Cache.swift) holds a live [Rust session](src/frontend/desktop.rs) for the global scan. Version 1 uses newline-delimited JSON. After manual Full Disk Access setup the app requests a preview by session row IDs, then presents the paths, impact and permanent deletion total. Confirmation sends the current token to the same process. Closing the session loses that authority. Legacy name-based requests support inspection only.
+[Swift](macos/Cache.swift) holds a live [Rust session](src/frontend/desktop.rs) for the global scan. Version 1 uses newline-delimited JSON. When the user reviews eligible caches, the app requests a preview by session row IDs, then presents the paths, impact and permanent deletion total. Confirmation sends the current token to the same process. Closing the session loses that authority. Legacy name-based requests support inspection only.
 
 ## Safety and extension points
 
