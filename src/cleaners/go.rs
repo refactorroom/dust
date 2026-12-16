@@ -108,6 +108,14 @@ impl Cleaner for GoCleaner {
         sum_existing_dir_sizes(&self.cache_dirs)
     }
 
+    fn reveal_path(&self) -> Option<PathBuf> {
+        self.cache_dirs
+            .iter()
+            .find(|dir| dir.exists())
+            .or_else(|| self.cache_dirs.first())
+            .cloned()
+    }
+
     fn clean(&self, mode: DeleteMode) -> CleanResult {
         if !self.detect() {
             return CleanResult {

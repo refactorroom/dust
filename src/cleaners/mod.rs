@@ -114,6 +114,9 @@ pub trait Cleaner: Send + Sync {
     fn parts(&self) -> Vec<CachePart<'_>> {
         Vec::new()
     }
+    fn reveal_path(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 // Parts partition a cleaner’s directories by immediate entry name. The desktop

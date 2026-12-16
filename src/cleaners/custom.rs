@@ -80,6 +80,10 @@ impl Cleaner for CustomCacheCleaner {
         self.validate_target().map_or(0, |canon| dir_size(&canon))
     }
 
+    fn reveal_path(&self) -> Option<PathBuf> {
+        self.validate_target().ok()
+    }
+
     fn clean(&self, mode: DeleteMode) -> CleanResult {
         match self.validate_target() {
             Ok(canon) => clean_dirs_with_mode(

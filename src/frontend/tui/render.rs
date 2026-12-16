@@ -34,7 +34,7 @@ pub(super) fn draw_ui(frame: &mut Frame, app: &TuiApp) {
         TuiScreen::Cleaning => draw_cleaning(frame, chunks[1], app),
         TuiScreen::Summary => draw_summary(frame, chunks[1], app),
     }
-    draw_bottom_bar(frame, chunks[2], app.screen);
+    draw_bottom_bar(frame, chunks[2], app);
 
     if app.screen == TuiScreen::ConfirmModal {
         draw_confirm_modal(frame, app);
@@ -43,7 +43,7 @@ pub(super) fn draw_ui(frame: &mut Frame, app: &TuiApp) {
 
 fn draw_top_bar(frame: &mut Frame, area: Rect, app: &TuiApp) {
     let (mode_label, mode_color) = mode_badge(app.mode);
-    let line = Line::from(vec![
+    let mut spans = vec![
         Span::styled(
             " dust ",
             Style::default()
@@ -57,7 +57,27 @@ fn draw_top_bar(frame: &mut Frame, area: Rect, app: &TuiApp) {
         ),
         Span::raw(" ("),
         Span::raw(app.selected_count().to_string()),
-        Span::raw(" items) | Mode: "),
+        Span::raw(" items)"),
+    ];
+
+    if let Some(free) = app.disk_free_bytes {
+        let after = free.saturating_add(app.selected_bytes());
+        spans.push(Span::raw(" | Free: "));
+        spans.push(Span::styled(
+            format!("{} → {}", format_bytes(free), format_bytes(after)),
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+
+    spans.extend([
+        Span::raw(" | Sort: "),
+        Span::styled(
+            app.sort_mode.label(),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" | Mode: "),
         Span::styled(
             format!(" {mode_label} "),
             Style::default()
@@ -67,14 +87,31 @@ fn draw_top_bar(frame: &mut Frame, area: Rect, app: &TuiApp) {
         ),
     ]);
 
-    let bar = Paragraph::new(line).block(Block::default().borders(Borders::ALL));
+    let bar = Paragraph::new(Line::from(spans)).block(Block::default().borders(Borders::ALL));
     frame.render_widget(bar, area);
 }
 
 fn draw_checklist(frame: &mut Frame, area: Rect, app: &TuiApp) {
+    let title = if app.filter_active {
+        format!(" Targets [Filter: {}_] ", app.filter_query)
+    } else if !app.filter_query.is_empty() {
+        format!(" Targets [Filter: {}] ", app.filter_query)
+    } else {
+        " Targets ".to_string()
+    };
+
     if app.items.is_empty() {
         let empty = Paragraph::new("No cleanable caches or project artifacts detected.")
-            .block(Block::default().title(" Targets ").borders(Borders::ALL))
+            .block(Block::default().title(title).borders(Borders::ALL))
+            .wrap(Wrap { trim: true });
+        frame.render_widget(empty, area);
+        return;
+    }
+
+    let visible = app.visible_indices();
+    if visible.is_empty() {
+        let empty = Paragraph::new("No targets match the current filter.")
+            .block(Block::default().title(title).borders(Borders::ALL))
             .wrap(Wrap { trim: true });
         frame.render_widget(empty, area);
         return;
@@ -82,35 +119,31 @@ fn draw_checklist(frame: &mut Frame, area: Rect, app: &TuiApp) {
 
     let mut list_items = Vec::new();
     let mut active_visual_idx = None;
-    let mut has_global_header = false;
-    let mut has_project_header = false;
+    let mut last_is_project: Option<bool> = None;
 
-    for (idx, item) in app.items.iter().enumerate() {
+    for (visual_pos, &item_idx) in visible.iter().enumerate() {
+        let item = &app.items[item_idx];
         let is_project = item.target.category() == CleanCategory::Project;
-        if !is_project && !has_global_header {
-            has_global_header = true;
+        if last_is_project != Some(is_project) && app.sort_mode == super::SortMode::Category {
+            last_is_project = Some(is_project);
+            let (header, color) = if is_project {
+                ("── Project Artifacts ──", Color::Magenta)
+            } else {
+                ("── Global Caches ──", Color::Cyan)
+            };
             list_items.push(ListItem::new(Line::from(Span::styled(
-                "── Global Caches ──",
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ))));
-        } else if is_project && !has_project_header {
-            has_project_header = true;
-            list_items.push(ListItem::new(Line::from(Span::styled(
-                "── Project Artifacts ──",
-                Style::default()
-                    .fg(Color::Magenta)
-                    .add_modifier(Modifier::BOLD),
+                header,
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
             ))));
         }
 
-        if idx == app.cursor {
+        if visual_pos == app.cursor {
             active_visual_idx = Some(list_items.len());
         }
 
         let checkbox = if item.selected { "[x]" } else { "[ ]" };
-        let label_width = (area.width as usize).saturating_sub(18).clamp(8, 60);
+        let category_tag = format!("[{}]", item.target.category());
+        let label_width = (area.width as usize).saturating_sub(28).clamp(8, 60);
         let display_label = truncate_label(item.target.label(), label_width);
         let line = Line::from(vec![
             Span::styled(
@@ -119,6 +152,14 @@ fn draw_checklist(frame: &mut Frame, area: Rect, app: &TuiApp) {
                     Color::Green
                 } else {
                     Color::DarkGray
+                }),
+            ),
+            Span::styled(
+                format!("{category_tag:<10} "),
+                Style::default().fg(if is_project {
+                    Color::Magenta
+                } else {
+                    Color::Cyan
                 }),
             ),
             Span::raw(format!("{display_label:<width$} ", width = label_width)),
@@ -131,7 +172,7 @@ fn draw_checklist(frame: &mut Frame, area: Rect, app: &TuiApp) {
     }
 
     let list = List::new(list_items)
-        .block(Block::default().title(" Targets ").borders(Borders::ALL))
+        .block(Block::default().title(title).borders(Borders::ALL))
         .highlight_style(
             Style::default()
                 .bg(Color::DarkGray)
@@ -143,10 +184,13 @@ fn draw_checklist(frame: &mut Frame, area: Rect, app: &TuiApp) {
     frame.render_stateful_widget(list, area, &mut state);
 }
 
-fn draw_bottom_bar(frame: &mut Frame, area: Rect, screen: TuiScreen) {
-    let text = match screen {
+fn draw_bottom_bar(frame: &mut Frame, area: Rect, app: &TuiApp) {
+    let text = match app.screen {
+        TuiScreen::Checklist if app.filter_active => {
+            "Filter: type to search | Backspace delete | Enter apply | Esc clear"
+        }
         TuiScreen::Checklist => {
-            "↑/↓ navigate | Space toggle | a select all | t trash/delete | d dry-run | Enter execute | q quit"
+            "↑/↓ nav | Space toggle | a all | / filter | s sort | o reveal | t trash | d dry-run | Enter run | q quit"
         }
         TuiScreen::ConfirmModal => "Enter/y confirm | Esc/n cancel",
         TuiScreen::Cleaning => "Cleaning in progress...",
@@ -323,5 +367,31 @@ mod tests {
         let modal = centered_rect(60, 40, short_area);
         assert!(modal.height >= 10);
         assert!(modal.width >= 46);
+    }
+
+    #[test]
+    fn tui_top_bar_renders_disk_free_preview_and_sort_mode() {
+        let mut app = TuiApp::new(Vec::new(), DeleteMode::Permanent);
+        app.disk_free_bytes = Some(1024 * 1024 * 1024); // 1 GiB
+
+        let backend = ratatui::backend::TestBackend::new(120, 15);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| draw_ui(frame, &app)).unwrap();
+
+        let rendered: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert!(
+            rendered.contains("Free: 1 GiB → 1 GiB"),
+            "expected disk-free preview in top bar, got: {rendered}"
+        );
+        assert!(
+            rendered.contains("Sort: Size"),
+            "expected sort mode in top bar, got: {rendered}"
+        );
     }
 }

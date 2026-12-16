@@ -299,6 +299,64 @@ pub fn resolve_command_path(cmd: &str) -> Option<PathBuf> {
     }
 }
 
+/// Reveals `path` in the OS file manager without blocking or inheriting terminal stdio.
+///
+/// # Errors
+/// Returns an [`std::io::Error`] if the platform file-manager command cannot be spawned.
+pub fn reveal_in_file_manager(path: &Path) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let target = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        Command::new("xdg-open")
+            .arg(target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    {
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(path.as_os_str());
+        Command::new("explorer")
+            .arg(arg)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        let _ = path;
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "reveal in file manager is unsupported on this platform",
+        ))
+    }
+}
+
 /// Removes a symlink (or Windows directory symlink / junction) without following it.
 pub fn remove_symlink_path(link_path: &Path) -> std::io::Result<()> {
     #[cfg(windows)]

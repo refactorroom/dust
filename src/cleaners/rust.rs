@@ -87,6 +87,10 @@ impl Cleaner for RustCleaner {
         sum_existing_dir_sizes(&self.target_dirs())
     }
 
+    fn reveal_path(&self) -> Option<PathBuf> {
+        self.cargo_home.exists().then(|| self.cargo_home.clone())
+    }
+
     fn clean(&self, mode: DeleteMode) -> CleanResult {
         if !self.detect() {
             return CleanResult {

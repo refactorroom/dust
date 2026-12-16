@@ -3,6 +3,7 @@
 mod render;
 
 use std::io::{self, Stdout};
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,6 +35,32 @@ impl TuiItem {
     }
 }
 
+/// Ordering applied to visible targets in the TUI checklist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortMode {
+    SizeDesc,
+    NameAsc,
+    Category,
+}
+
+impl SortMode {
+    fn next(self) -> Self {
+        match self {
+            Self::SizeDesc => Self::NameAsc,
+            Self::NameAsc => Self::Category,
+            Self::Category => Self::SizeDesc,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::SizeDesc => "Size",
+            Self::NameAsc => "Name",
+            Self::Category => "Category",
+        }
+    }
+}
+
 /// Active screen state of the TUI state machine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TuiScreen {
@@ -44,10 +71,11 @@ enum TuiScreen {
 }
 
 /// Action emitted by `TuiApp::handle_key` for the event loop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum TuiAction {
     None,
     StartCleaning,
+    Reveal(PathBuf),
     Quit,
 }
 
@@ -107,6 +135,10 @@ struct TuiApp {
     mode: DeleteMode,
     prefer_trash: bool,
     screen: TuiScreen,
+    filter_query: String,
+    filter_active: bool,
+    sort_mode: SortMode,
+    disk_free_bytes: Option<u64>,
     progress_done: usize,
     progress_total: usize,
     current_label: String,
@@ -124,12 +156,80 @@ impl TuiApp {
             mode: initial_mode,
             prefer_trash: initial_mode == DeleteMode::Trash,
             screen: TuiScreen::Checklist,
+            filter_query: String::new(),
+            filter_active: false,
+            sort_mode: SortMode::SizeDesc,
+            disk_free_bytes: None,
             progress_done: 0,
             progress_total: 0,
             current_label: String::new(),
             results: Vec::new(),
             elapsed: Duration::ZERO,
             summary_scroll: 0,
+        }
+    }
+
+    /// Returns indices of `items` matching `filter_query` sorted by `sort_mode`.
+    pub(super) fn visible_indices(&self) -> Vec<usize> {
+        let query = self.filter_query.to_lowercase();
+        let mut indices: Vec<usize> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                if query.is_empty() {
+                    return true;
+                }
+                item.target.label().to_lowercase().contains(&query)
+                    || item
+                        .target
+                        .category()
+                        .to_string()
+                        .to_lowercase()
+                        .contains(&query)
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+
+        indices.sort_by(|&a_idx, &b_idx| {
+            let a = &self.items[a_idx].target;
+            let b = &self.items[b_idx].target;
+            let cmp = match self.sort_mode {
+                SortMode::SizeDesc => b
+                    .size()
+                    .cmp(&a.size())
+                    .then_with(|| a.label().to_lowercase().cmp(&b.label().to_lowercase())),
+                SortMode::NameAsc => a
+                    .label()
+                    .to_lowercase()
+                    .cmp(&b.label().to_lowercase())
+                    .then_with(|| b.size().cmp(&a.size())),
+                SortMode::Category => a
+                    .category()
+                    .to_string()
+                    .to_lowercase()
+                    .cmp(&b.category().to_string().to_lowercase())
+                    .then_with(|| b.size().cmp(&a.size()))
+                    .then_with(|| a.label().to_lowercase().cmp(&b.label().to_lowercase())),
+            };
+            cmp.then_with(|| a_idx.cmp(&b_idx))
+        });
+
+        indices
+    }
+
+    /// Cycles the active sort mode and keeps the cursor within bounds.
+    fn cycle_sort(&mut self) {
+        self.sort_mode = self.sort_mode.next();
+        self.clamp_cursor();
+    }
+
+    fn clamp_cursor(&mut self) {
+        let len = self.visible_indices().len();
+        if len == 0 {
+            self.cursor = 0;
+        } else if self.cursor >= len {
+            self.cursor = len - 1;
         }
     }
 
@@ -142,26 +242,31 @@ impl TuiApp {
 
     /// Moves the active cursor down by one item, clamping at the bottom.
     fn move_down(&mut self) {
-        if !self.items.is_empty() && self.cursor + 1 < self.items.len() {
+        let len = self.visible_indices().len();
+        if len > 0 && self.cursor + 1 < len {
             self.cursor += 1;
         }
     }
 
-    /// Toggles selection of the currently highlighted item.
+    /// Toggles selection of the currently highlighted visible item.
     fn toggle_current(&mut self) {
-        if let Some(item) = self.items.get_mut(self.cursor) {
-            item.selected = !item.selected;
+        let visible = self.visible_indices();
+        if let Some(&idx) = visible.get(self.cursor) {
+            if let Some(item) = self.items.get_mut(idx) {
+                item.selected = !item.selected;
+            }
         }
     }
 
-    /// Selects all items, or deselects all if every item is already selected.
+    /// Selects all visible items, or deselects all visible items if every visible item is selected.
     fn toggle_select_all(&mut self) {
-        if self.items.is_empty() {
+        let visible = self.visible_indices();
+        if visible.is_empty() {
             return;
         }
-        let all_selected = self.items.iter().all(|item| item.selected);
-        for item in &mut self.items {
-            item.selected = !all_selected;
+        let all_selected = visible.iter().all(|&idx| self.items[idx].selected);
+        for idx in visible {
+            self.items[idx].selected = !all_selected;
         }
     }
 
@@ -276,7 +381,46 @@ impl TuiApp {
     }
 
     fn handle_checklist_key(&mut self, code: KeyCode) -> TuiAction {
+        if self.filter_active {
+            match code {
+                KeyCode::Char(c) => {
+                    self.filter_query.push(c);
+                    self.clamp_cursor();
+                }
+                KeyCode::Backspace => {
+                    self.filter_query.pop();
+                    self.clamp_cursor();
+                }
+                KeyCode::Enter => {
+                    self.filter_active = false;
+                }
+                KeyCode::Esc => {
+                    self.filter_query.clear();
+                    self.filter_active = false;
+                    self.clamp_cursor();
+                }
+                _ => {}
+            }
+            return TuiAction::None;
+        }
+
         match code {
+            KeyCode::Char('/') => {
+                self.filter_active = true;
+                TuiAction::None
+            }
+            KeyCode::Char('s') => {
+                self.cycle_sort();
+                TuiAction::None
+            }
+            KeyCode::Char('o') => {
+                let visible = self.visible_indices();
+                visible
+                    .get(self.cursor)
+                    .and_then(|&idx| self.items.get(idx))
+                    .and_then(|item| item.target.reveal_path())
+                    .map_or(TuiAction::None, TuiAction::Reveal)
+            }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.move_up();
                 TuiAction::None
@@ -307,7 +451,16 @@ impl TuiApp {
                 }
                 TuiAction::None
             }
-            KeyCode::Char('q') | KeyCode::Esc => TuiAction::Quit,
+            KeyCode::Esc => {
+                if !self.filter_query.is_empty() {
+                    self.filter_query.clear();
+                    self.clamp_cursor();
+                    TuiAction::None
+                } else {
+                    TuiAction::Quit
+                }
+            }
+            KeyCode::Char('q') => TuiAction::Quit,
             _ => TuiAction::None,
         }
     }
@@ -338,6 +491,12 @@ pub(super) fn run_tui(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
 
     let mut guard = TerminalGuard::new()?;
     let mut app = TuiApp::new(items, cli.effective_delete_mode(config));
+    app.disk_free_bytes = project_configs
+        .first()
+        .filter(|cfg| cfg.root.exists())
+        .and_then(|cfg| dust::available_disk_space(&cfg.root))
+        .or_else(|| dirs::home_dir().and_then(|home| dust::available_disk_space(&home)))
+        .or_else(|| dust::available_disk_space(Path::new(".")));
     let mut progress_rx: Option<mpsc::Receiver<CleanProgress>> = None;
 
     loop {
@@ -356,6 +515,9 @@ pub(super) fn run_tui(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
                 }
                 match app.handle_key_event(key.code, key.modifiers) {
                     TuiAction::Quit => break,
+                    TuiAction::Reveal(path) => {
+                        let _ = dust::reveal_in_file_manager(&path);
+                    }
                     TuiAction::StartCleaning => {
                         let selected: Vec<_> = app
                             .items
@@ -445,10 +607,10 @@ mod tests {
     #[test]
     fn tui_state_transitions_navigation_selection_and_modes() {
         let (_root, mut items) = project_items(&[1000, 2000]);
-        items.reverse(); // Scanner returns largest first.
+        // Scanner returns largest first (2000, 1000), matching default SortMode::SizeDesc.
         items[1].selected = false;
         let mut app = TuiApp::new(items, DeleteMode::Permanent);
-        assert_eq!(app.selected_bytes(), 1000);
+        assert_eq!(app.selected_bytes(), 2000);
 
         app.handle_key(KeyCode::Down);
         app.handle_key(KeyCode::Char(' '));
@@ -590,5 +752,148 @@ mod tests {
             app.handle_key(KeyCode::Down);
         }
         assert_eq!(app.summary_scroll, 6);
+    }
+
+    fn named_project_items(specs: &[(&str, usize)]) -> (tempfile::TempDir, Vec<TuiItem>) {
+        let root = tempfile::tempdir().unwrap();
+        for (name, size) in specs {
+            let project = root.path().join(name);
+            std::fs::create_dir_all(project.join("target")).unwrap();
+            std::fs::write(project.join("Cargo.toml"), "[package]").unwrap();
+            std::fs::write(project.join("target/blob"), vec![0; *size]).unwrap();
+        }
+        let config = ScanConfig {
+            root: root.path().to_owned(),
+            aggressive: false,
+            older_than_days: None,
+            excludes: Vec::new(),
+        };
+        let items = Plan::scan(Caches::default(), Some(&config))
+            .targets
+            .into_iter()
+            .map(TuiItem::new)
+            .collect();
+        (root, items)
+    }
+
+    #[test]
+    fn tui_filter_mode_captures_letters_and_scopes_select_all_to_visible() {
+        let (_root, mut items) = named_project_items(&[("rust-app", 1000), ("go-app", 2000)]);
+        for item in &mut items {
+            item.selected = false;
+        }
+        let rust_idx = items
+            .iter()
+            .position(|i| i.target.label().contains("rust-app"))
+            .unwrap();
+        let go_idx = items
+            .iter()
+            .position(|i| i.target.label().contains("go-app"))
+            .unwrap();
+
+        let mut app = TuiApp::new(items, DeleteMode::Permanent);
+        assert_eq!(app.handle_key(KeyCode::Char('/')), TuiAction::None);
+        assert!(app.filter_active);
+
+        // Typing 'q', 'a', 's', 'o', etc. while filtering must NOT trigger global bindings.
+        assert_eq!(app.handle_key(KeyCode::Char('q')), TuiAction::None);
+        assert_eq!(app.filter_query, "q");
+        assert_eq!(app.handle_key(KeyCode::Backspace), TuiAction::None);
+        assert_eq!(app.filter_query, "");
+
+        assert_eq!(app.handle_key(KeyCode::Char('r')), TuiAction::None);
+        assert_eq!(app.handle_key(KeyCode::Char('u')), TuiAction::None);
+        assert_eq!(app.visible_indices(), vec![rust_idx]);
+
+        // Enter confirms filter and exits typing mode while keeping filter active.
+        assert_eq!(app.handle_key(KeyCode::Enter), TuiAction::None);
+        assert!(!app.filter_active);
+        assert_eq!(app.filter_query, "ru");
+
+        // 'a' selects ONLY visible items, never hidden items.
+        assert_eq!(app.handle_key(KeyCode::Char('a')), TuiAction::None);
+        assert!(app.items[rust_idx].selected);
+        assert!(!app.items[go_idx].selected);
+    }
+
+    #[test]
+    fn tui_sort_cycles_size_name_and_category() {
+        let (_root, items) = named_project_items(&[("alpha", 100), ("zeta", 500)]);
+        let alpha_idx = items
+            .iter()
+            .position(|i| i.target.label().contains("alpha"))
+            .unwrap();
+        let zeta_idx = items
+            .iter()
+            .position(|i| i.target.label().contains("zeta"))
+            .unwrap();
+
+        let mut app = TuiApp::new(items, DeleteMode::Permanent);
+        assert_eq!(app.sort_mode, SortMode::SizeDesc);
+        assert_eq!(app.visible_indices(), vec![zeta_idx, alpha_idx]);
+
+        app.handle_key(KeyCode::Char('s'));
+        assert_eq!(app.sort_mode, SortMode::NameAsc);
+        assert_eq!(app.visible_indices(), vec![alpha_idx, zeta_idx]);
+
+        app.handle_key(KeyCode::Char('s'));
+        assert_eq!(app.sort_mode, SortMode::Category);
+        assert_eq!(app.visible_indices(), vec![zeta_idx, alpha_idx]);
+
+        app.handle_key(KeyCode::Char('s'));
+        assert_eq!(app.sort_mode, SortMode::SizeDesc);
+    }
+
+    #[test]
+    fn tui_filter_esc_clears_query_and_clamps_cursor() {
+        let (_root, items) = named_project_items(&[("alpha", 100), ("zeta", 500)]);
+        let mut app = TuiApp::new(items, DeleteMode::Permanent);
+        app.handle_key(KeyCode::Down);
+        assert_eq!(app.cursor, 1);
+
+        // Filtering down to 1 item clamps cursor to 0.
+        app.handle_key(KeyCode::Char('/'));
+        app.handle_key(KeyCode::Char('a'));
+        assert_eq!(app.visible_indices().len(), 2); // both alpha and zeta contain 'a'
+        app.handle_key(KeyCode::Char('l'));
+        assert_eq!(app.visible_indices().len(), 1);
+        assert_eq!(app.cursor, 0);
+
+        // Esc in filter typing mode clears query and exits filter_active.
+        assert_eq!(app.handle_key(KeyCode::Esc), TuiAction::None);
+        assert!(!app.filter_active);
+        assert!(app.filter_query.is_empty());
+        assert_eq!(app.visible_indices().len(), 2);
+
+        // Esc after Enter-applied filter clears filter first, then second Esc quits.
+        app.handle_key(KeyCode::Char('/'));
+        app.handle_key(KeyCode::Char('z'));
+        app.handle_key(KeyCode::Enter);
+        assert_eq!(app.filter_query, "z");
+        assert_eq!(app.handle_key(KeyCode::Esc), TuiAction::None);
+        assert!(app.filter_query.is_empty());
+        assert_eq!(app.handle_key(KeyCode::Esc), TuiAction::Quit);
+    }
+
+    #[test]
+    fn tui_reveal_key_emits_reveal_action_for_highlighted_target() {
+        let (root, items) = named_project_items(&[("alpha", 100), ("zeta", 500)]);
+        let mut app = TuiApp::new(items, DeleteMode::Permanent);
+
+        // Highlighted item is zeta (SizeDesc).
+        let expected = root.path().join("zeta").join("target");
+        assert_eq!(
+            app.handle_key(KeyCode::Char('o')),
+            TuiAction::Reveal(expected)
+        );
+
+        // Filter to empty list -> 'o' emits TuiAction::None.
+        app.handle_key(KeyCode::Char('/'));
+        app.handle_key(KeyCode::Char('x'));
+        app.handle_key(KeyCode::Char('y'));
+        app.handle_key(KeyCode::Char('z'));
+        app.handle_key(KeyCode::Enter);
+        assert!(app.visible_indices().is_empty());
+        assert_eq!(app.handle_key(KeyCode::Char('o')), TuiAction::None);
     }
 }

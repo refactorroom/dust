@@ -21,6 +21,7 @@ pub use config::{
     CustomCacheConfig, DefaultsConfig, DustConfig,
 };
 pub use measure::{ScanReport, ScanRow, Scope};
+pub use platform::reveal_in_file_manager;
 mod providers;
 pub use providers::{ScanRequest, PROVIDERS};
 mod scanner;
@@ -31,7 +32,12 @@ use cleaners::{clean_project_path, Cleaner, CustomCacheCleaner};
 pub use cleaners::{CleanCategory, CleanResult, CleanStatus};
 pub use scanner::ScanConfig;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Returns the available disk space in bytes for the filesystem containing `path`.
+pub fn available_disk_space(path: &Path) -> Option<u64> {
+    fs2::available_space(path).ok()
+}
 
 /// Controls how matched cache paths are handled during cleaning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +109,14 @@ impl Target {
     /// Estimated bytes at discovery time.
     pub fn size(&self) -> u64 {
         self.size
+    }
+
+    /// Filesystem path associated with this target, if it can be revealed in a file manager.
+    pub fn reveal_path(&self) -> Option<PathBuf> {
+        match &self.action {
+            Action::Cache(cleaner) => cleaner.reveal_path(),
+            Action::Project(path) => Some(path.clone()),
+        }
     }
 
     /// Run the chosen mode and report any failure in the result.
