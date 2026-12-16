@@ -166,9 +166,12 @@ struct Dashboard: View {
                 }.keyboardShortcut("r").disabled(activeBusy)
             }.font(.title2).padding(.top, 6)
 
-            if tab == .global {
+            ZStack {
                 globalContent
-            } else {
+                    .opacity(tab == .global ? 1 : 0)
+                    .allowsHitTesting(tab == .global)
+                    .accessibilityHidden(tab != .global)
+
                 ProjectsView(
                     mascot: Self.mascot,
                     rescanTrigger: projectRescan,
@@ -176,6 +179,9 @@ struct Dashboard: View {
                     busy: $projectsBusy,
                     status: $projectsStatus
                 )
+                .opacity(tab == .projects ? 1 : 0)
+                .allowsHitTesting(tab == .projects)
+                .accessibilityHidden(tab != .projects)
             }
         }
         .padding(.horizontal, 28).frame(minWidth: 550, minHeight: 450)

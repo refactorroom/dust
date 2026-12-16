@@ -511,6 +511,7 @@ struct ProjectsView: View {
                 .controlSize(.mini)
                 .disabled(busy || project.pinned || !artifact.eligible)
             }
+            .focusable()
             .focused($focusedRowID, equals: rowID)
 
             Text(artifact.evidence)

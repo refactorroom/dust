@@ -123,6 +123,11 @@ actor Cleaner {
         guard response.version == 1 else { throw CocoaError(.fileReadCorruptFile) }
         return response.rows
     }
+
+    deinit {
+        try? input?.close()
+        if process?.isRunning == true { process?.terminate() }
+    }
 }
 
 // MARK: - Project Explorer Models & Protocol
@@ -384,5 +389,10 @@ actor ProjectCleaner {
         try send(["confirm": review.token])
         let response: ProjectConfirmResponse = try receive()
         return response.results
+    }
+
+    deinit {
+        try? input?.close()
+        if process?.isRunning == true { process?.terminate() }
     }
 }
