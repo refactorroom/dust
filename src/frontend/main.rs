@@ -4,12 +4,17 @@ mod desktop;
 mod inspect;
 mod tui;
 mod ui;
+#[cfg(any(windows, target_os = "linux", test))]
+mod wsl;
 
 use clap::Parser;
 use cli::Cli;
 
 fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+    run(Cli::parse())
+}
+
+fn run(cli: Cli) -> anyhow::Result<()> {
     if let Some(command) = cli.command {
         return command.run();
     }

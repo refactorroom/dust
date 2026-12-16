@@ -46,6 +46,16 @@ fn private(dir: &Path) -> io::Result<()> {
     }
     Ok(())
 }
+fn private_destination(s: &Snapshot, dir: &Path) -> io::Result<()> {
+    // local checks each existing component before the first missing one.
+    if let Err(error) = s.check_local(dir) {
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err(error);
+        }
+    }
+    private(dir)?;
+    s.check_local(dir)
+}
 fn journal() -> io::Result<PathBuf> {
     Ok(data()?.join("dust/moves"))
 }
@@ -66,7 +76,7 @@ fn log(file: &mut fs::File, record: &Record) -> io::Result<()> {
 pub(crate) fn move_item(s: &Snapshot) -> io::Result<String> {
     let dir = journal()?;
     check(!dir.starts_with(&s.path))?;
-    private(&dir)?;
+    private_destination(s, &dir)?;
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
@@ -142,7 +152,7 @@ fn native(s: &Snapshot, id: &str) -> io::Result<Option<PathBuf>> {
     let root = data()?.join("Trash");
     check(!root.starts_with(p))?;
     for dir in [&root, &root.join("info"), &root.join("files")] {
-        private(dir)?;
+        private_destination(s, dir)?;
         check(dir.metadata()?.dev() == p.metadata()?.dev())?
     }
     let dest = root.join("files").join(id);
@@ -168,6 +178,7 @@ fn native(s: &Snapshot, id: &str) -> io::Result<Option<PathBuf>> {
     )
     .and_then(|_| f.sync_all())
     .and_then(|_| check(s.valid()))
+    .and_then(|_| s.check_local(&root.join("files")))
     .and_then(|_| exclusive(p, &dest));
     if let Err(e) = result {
         let _ = fs::remove_file(meta);

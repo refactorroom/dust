@@ -71,11 +71,27 @@ pub(crate) fn identity(path: &Path, _: &std::fs::Metadata) -> std::io::Result<(u
     ))
 }
 
+#[derive(Default)]
+pub(crate) struct Bucket {
+    pub bytes: u64,
+    pub paths: Vec<PathBuf>,
+}
+pub(crate) type Buckets = std::collections::BTreeMap<PathBuf, Bucket>;
+
 impl Plan {
     /// Inspect selected roots. No execution handles are created or exposed.
     pub fn inspect(request: &ScanRequest, cancel: &AtomicBool) -> ScanReport {
+        Self::inspect_guarded(request, cancel, None, false).0
+    }
+
+    pub(crate) fn inspect_guarded(
+        request: &ScanRequest,
+        cancel: &AtomicBool,
+        guard: crate::walk::Guard<'_>,
+        collect_buckets: bool,
+    ) -> (ScanReport, Vec<Buckets>) {
         let mut report = ScanReport::default();
-        let mut roots = providers::discover(request, cancel, &mut report.warnings);
+        let mut roots = providers::discover(request, guard, cancel, &mut report.warnings);
         if let Some(config) = &request.projects {
             for artifact in scanner::discover(config, cancel, &mut report.warnings) {
                 roots.push(Candidate {
@@ -85,24 +101,48 @@ impl Plan {
                 })
             }
         }
-        roots.sort_by(|a, b| a.path.cmp(&b.path).then(a.provider.cmp(b.provider)));
-        let mut owners = HashMap::new();
-        for root in roots {
-            if cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            let row = measure(root, cancel, &mut owners, &report.rows);
-            report.rows.push(row);
-        }
-        report.rows.sort_by(|a, b| {
-            b.bytes
-                .cmp(&a.bytes)
-                .then_with(|| a.identity().cmp(&b.identity()))
-        });
-        report.cancelled = cancel.load(Ordering::Relaxed);
-        report.warnings.sort();
-        report
+        let buckets = measure_roots(roots, cancel, &mut report, guard, collect_buckets);
+        (report, buckets)
     }
+}
+
+pub(crate) fn measure_roots(
+    mut roots: Vec<Candidate>,
+    cancel: &AtomicBool,
+    report: &mut ScanReport,
+    guard: crate::walk::Guard<'_>,
+    collect_buckets: bool,
+) -> Vec<Buckets> {
+    let mut buckets = vec![];
+    roots.sort_by(|a, b| a.path.cmp(&b.path).then(a.provider.cmp(b.provider)));
+    let mut owners = HashMap::new();
+    for root in roots {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let mut children = Buckets::new();
+        let row = measure(
+            root,
+            cancel,
+            &mut owners,
+            &report.rows,
+            guard,
+            collect_buckets.then_some(&mut children),
+        );
+        buckets.push(children);
+        report.rows.push(row);
+    }
+    let mut measured = report.rows.drain(..).zip(buckets).collect::<Vec<_>>();
+    measured.sort_by(|(a, _), (b, _)| {
+        b.bytes
+            .cmp(&a.bytes)
+            .then_with(|| a.identity().cmp(&b.identity()))
+    });
+    report.cancelled = cancel.load(Ordering::Relaxed);
+    report.warnings.sort();
+    let (rows, buckets) = measured.into_iter().unzip();
+    report.rows = rows;
+    buckets
 }
 
 fn measure(
@@ -110,6 +150,8 @@ fn measure(
     cancel: &AtomicBool,
     owners: &mut HashMap<(u64, u64), usize>,
     rows: &[ScanRow],
+    guard: crate::walk::Guard<'_>,
+    mut children: Option<&mut Buckets>,
 ) -> ScanRow {
     let mut row = ScanRow {
         provider: root.provider,
@@ -126,7 +168,23 @@ fn measure(
         allowed_actions: &["inspect"],
     };
     let mut shared = std::collections::BTreeSet::new();
-    let errors = crate::walk::visit(&row.path, cancel, |path, meta| {
+    let errors = crate::walk::guarded(&row.path, cancel, guard, |path, meta| {
+        // Keep the guarded traversal for snapshot construction. Each file is
+        // credited to its immediate cache bucket only after ownership dedup.
+        let bucket = if let Some(children) = children.as_deref_mut() {
+            path.strip_prefix(&row.path)
+                .ok()
+                .and_then(|p| p.iter().next())
+                .map(|name| {
+                    let bucket = children.entry(row.path.join(name)).or_default();
+                    if guard.is_some() {
+                        bucket.paths.push(path.to_owned());
+                    }
+                    bucket
+                })
+        } else {
+            None
+        };
         if !meta.is_file() && !meta.is_dir() {
             return false;
         }
@@ -145,7 +203,10 @@ fn measure(
         }
         owners.insert(id, rows.len());
         if meta.is_file() {
-            *bytes = bytes.saturating_add(meta.len())
+            *bytes = bytes.saturating_add(meta.len());
+            if let Some(bucket) = bucket {
+                bucket.bytes = bucket.bytes.saturating_add(meta.len());
+            }
         }
         true
     });

@@ -14,6 +14,12 @@ use std::{
 
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum Command {
+    /// Inspect explicitly selected WSL environments.
+    #[cfg(windows)]
+    Wsl(crate::wsl::Args),
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    WslHelper,
     /// Restore a recorded Trash move without overwriting a replacement.
     Restore { id: String },
     /// Inspect caches without cleaning. Defaults to all supported global providers.
@@ -38,6 +44,14 @@ pub enum Command {
 
 impl Command {
     pub fn run(self) -> anyhow::Result<()> {
+        #[cfg(windows)]
+        if let Self::Wsl(args) = self {
+            return crate::wsl::run(args);
+        }
+        #[cfg(target_os = "linux")]
+        if let Self::WslHelper = self {
+            return crate::wsl::run_helper();
+        }
         let Self::Scan {
             ecosystem,
             projects,

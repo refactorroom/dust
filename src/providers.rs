@@ -1,4 +1,4 @@
-use crate::{platform, query::query, ScanConfig};
+use crate::{platform, query::query_guarded, ScanConfig};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -40,6 +40,7 @@ pub(crate) struct Context<'a> {
     home: PathBuf,
     project: Option<PathBuf>,
     cancel: &'a AtomicBool,
+    guard: crate::walk::Guard<'a>,
 }
 trait Provider {
     fn discover(
@@ -83,7 +84,9 @@ impl Provider for &'static str {
                 evidence: evidence.into(),
             })
         };
-        let ask = |args: &[&str]| query(self, args, ctx.project.as_deref(), ctx.cancel);
+        let ask = |args: &[&str]| {
+            query_guarded(self, args, ctx.project.as_deref(), ctx.cancel, ctx.guard)
+        };
         let mut override_or = |key: &str, default: PathBuf| {
             if let Some(path) = configured(key) {
                 add(path, key)
@@ -249,20 +252,32 @@ impl Provider for &'static str {
     }
 }
 
+pub(crate) fn home(guard: crate::walk::Guard<'_>) -> std::io::Result<PathBuf> {
+    let home = dirs::home_dir()
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| std::io::Error::other("missing user home"))?;
+    if !platform::local_path(&home)
+        || guard.is_some_and(|check| check(&home).is_err() || !home.is_dir())
+    {
+        return Err(std::io::Error::other("excluded user home"));
+    }
+    Ok(home)
+}
+
 pub(crate) fn discover(
     request: &ScanRequest,
+    guard: crate::walk::Guard<'_>,
     cancel: &AtomicBool,
     warnings: &mut Vec<String>,
 ) -> Vec<Candidate> {
     let mut out = Vec::new();
-    let Some(home) = dirs::home_dir().filter(|p| p.is_absolute()) else {
-        warnings.push("missing user home".into());
-        return out;
+    let home = match home(guard) {
+        Ok(home) => home,
+        Err(err) => {
+            warnings.push(err.to_string());
+            return out;
+        }
     };
-    if !platform::local_path(&home) {
-        warnings.push("excluded user home".into());
-        return out;
-    }
     let project = request
         .projects
         .as_ref()
@@ -273,6 +288,7 @@ pub(crate) fn discover(
         home,
         project,
         cancel,
+        guard,
     };
     for id in PROVIDERS {
         if cancel.load(Ordering::Relaxed) {
@@ -293,6 +309,9 @@ pub(crate) fn discover(
     out.retain(|row| {
         let path = &row.path;
         let reason = platform::validate_root(path).and_then(|_| {
+            if let Some(check) = guard {
+                check(path).map_err(|e| e.to_string())?;
+            }
             let real = path.canonicalize().map_err(|e| e.to_string())?;
             if !real.is_dir()
                 || ctx.home.canonicalize().is_ok_and(|h| h.starts_with(&real))

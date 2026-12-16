@@ -1,0 +1,315 @@
+//! WSL cache discovery must stay on the distribution's root mount.
+use crate::{policy, Plan, ScanReport};
+use std::{io, path::Path, sync::atomic::AtomicBool};
+
+fn check(
+    path: &Path,
+    mount: impl Fn(&Path) -> io::Result<u64>,
+    link: impl Fn(&Path) -> io::Result<bool>,
+) -> io::Result<()> {
+    crate::platform::validate_root(path).map_err(io::Error::other)?;
+    let root = mount(Path::new("/"))?;
+    let mut part = std::path::PathBuf::from("/");
+    for component in path.components().skip(1) {
+        part.push(component);
+        if mount(&part)? != root || link(&part)? {
+            return Err(io::Error::other(format!(
+                "excluded mount or link at {}",
+                part.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn local(path: &Path) -> io::Result<()> {
+    check(path, policy::mount_id, |p| {
+        Ok(p.symlink_metadata()?.is_symlink())
+    })
+}
+
+// Distribution packages often link /usr/bin launchers into /usr/lib.
+// Resolve each component before following the next, including ".." inside
+// relative link targets. Never canonicalize across a mount, even transiently.
+pub(crate) fn launcher(path: &Path) -> io::Result<std::path::PathBuf> {
+    use std::path::{Component, PathBuf};
+    crate::platform::validate_root(path).map_err(io::Error::other)?;
+    let root = policy::mount_id(Path::new("/"))?;
+    let mut resolved = PathBuf::new();
+    let mut pending = path.to_owned();
+    for _ in 0..=40 {
+        let mut parts = pending.components();
+        loop {
+            match parts.next() {
+                None => return Ok(resolved),
+                Some(Component::ParentDir) => {
+                    resolved.pop();
+                }
+                Some(Component::Normal(name)) => {
+                    resolved.push(name);
+                    if policy::mount_id(&resolved)? != root {
+                        return Err(io::Error::other("excluded launcher mount"));
+                    }
+                    if resolved.symlink_metadata()?.is_symlink() {
+                        let target = resolved.read_link()?;
+                        resolved.pop();
+                        pending = target.join(parts.as_path());
+                        break;
+                    }
+                }
+                Some(component) => resolved.push(component),
+            }
+        }
+    }
+    Err(io::Error::other("too many launcher links"))
+}
+
+impl Plan {
+    /// Inspect distribution-local global caches using the Linux user's pins.
+    pub fn wsl_globals(cancel: &AtomicBool) -> io::Result<(Plan, ScanReport)> {
+        let home = crate::providers::home(Some(&local))?;
+        let path = crate::default_config_path()
+            .ok_or_else(|| io::Error::other("missing WSL configuration directory"))?;
+        let config = match local(&path) {
+            Ok(()) if path.is_file() => crate::load_config_from(&path).map_err(io::Error::other)?,
+            Ok(()) => return Err(io::Error::other("invalid WSL configuration file")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => crate::DustConfig::default(),
+            Err(e) => return Err(e),
+        };
+        let (plan, report) = Self::measured_globals(cancel, &home, Some(&local));
+        Ok((plan.with_exclusions(&config.exclude), report))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{measure, policy, providers::Candidate, walk, ScanReport, Target};
+    use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn wsl_mount_boundary() {
+        let home = tempfile::tempdir().unwrap();
+        let local_root = home.path().join(".cargo/registry/cache");
+        let bind = local_root.join("bind");
+        fs::create_dir_all(&bind).unwrap();
+        fs::write(bind.join("a.crate"), "abc").unwrap();
+        let cancel = AtomicBool::new(false);
+        let guard = |p: &Path| {
+            check(
+                p,
+                |part| {
+                    if part == bind || part == Path::new("/mnt/c") || part == Path::new("/work") {
+                        return Ok(2);
+                    }
+                    if part == Path::new("/unknown") {
+                        return Err(io::Error::other("unknown"));
+                    }
+                    Ok(1)
+                },
+                |_| Ok(false),
+            )
+        };
+        for path in [
+            "/mnt/c/cache",
+            "/work/cache",
+            "/unknown/cache",
+            "/home/../work",
+        ] {
+            assert!(guard(Path::new(path)).is_err());
+        }
+        let mut visited = vec![];
+        walk::guarded(&local_root, &cancel, Some(&guard), |p, _| {
+            visited.push(p.to_owned());
+            true
+        });
+        let mut report = ScanReport::default();
+        let buckets = measure::measure_roots(
+            vec![Candidate {
+                provider: "cargo",
+                path: local_root.clone(),
+                evidence: "test".into(),
+            }],
+            &cancel,
+            &mut report,
+            Some(&guard),
+            true,
+        );
+        let mut plan = crate::Plan::default();
+        policy::from_report(
+            &mut plan,
+            home.path(),
+            &report,
+            Some(&guard),
+            Some(&buckets),
+        );
+        assert_eq!(visited, [local_root]);
+        assert_eq!(report.total_bytes(), 0);
+        assert!(!report.rows[0].complete);
+        assert!(plan.targets.iter().all(|t| !t.selectable()));
+        assert_eq!(plan.targets[0].wsl_row_index(), Some(0));
+    }
+
+    #[test]
+    fn wsl_query_checks_search_path_launcher_and_temp() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "DUST_WSL_QUERY_TEST";
+        if let Some(blocked) = std::env::var_os(CHILD) {
+            let home = dirs::home_dir().unwrap();
+            let guard = |path: &Path| {
+                if path.starts_with(&blocked) {
+                    return Err(io::Error::other("excluded test mount"));
+                }
+                local(path)
+            };
+            let mut warnings = vec![];
+            let roots = crate::providers::discover(
+                &crate::ScanRequest {
+                    ecosystems: vec!["pip".into()],
+                    projects: None,
+                },
+                Some(&guard),
+                &false.into(),
+                &mut warnings,
+            );
+            let expected = blocked == home.join("blocked").as_os_str();
+            assert_eq!(roots.len(), usize::from(expected), "{warnings:?}");
+            assert_eq!(home.join("ran").exists(), expected);
+            if expected {
+                let path = fs::read_to_string(home.join("ran")).unwrap();
+                let mut expected_path = home.join("bin").display().to_string();
+                if local(Path::new("/usr/bin")).is_ok() {
+                    expected_path.push_str(":/usr/bin");
+                }
+                assert_eq!(path, expected_path);
+            }
+            return;
+        }
+        for blocked in ["blocked", "bin/pip", "tmp"] {
+            let Some(home) = fixture() else { return };
+            let root = home.path();
+            for dir in ["blocked", "bin", "tmp", "pip"] {
+                fs::create_dir(root.join(dir)).unwrap();
+            }
+            let launcher = root.join("bin/pip");
+            fs::write(
+                &launcher,
+                r#"#!/bin/sh
+[ "$TMPDIR" = "$PWD" ] && [ "$TEMP" = "$PWD" ] && [ "$TMP" = "$PWD" ] || exit 1
+printf %s "$PATH" > "$HOME/ran"
+echo "$HOME/pip"
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
+            let mut path = format!("{0}/bin:{0}/blocked", root.display());
+            if blocked == "blocked" {
+                path.push_str(":/usr/bin");
+            }
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "wsl_scope::tests::wsl_query_checks_search_path_launcher_and_temp",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env(CHILD, root.join(blocked))
+                .env("HOME", root)
+                .env("TMPDIR", root.join("tmp"))
+                .env("PATH", path)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+        }
+    }
+
+    fn fixture() -> Option<tempfile::TempDir> {
+        for path in [std::env::temp_dir(), "/var/tmp".into(), "/tmp".into()] {
+            if local(&path).is_ok() {
+                if let Ok(dir) = tempfile::tempdir_in(path) {
+                    if local(dir.path()).is_ok() {
+                        return Some(dir);
+                    }
+                }
+            }
+        }
+        eprintln!("Skipping WSL test because no writable root-mounted test directory is available");
+        None
+    }
+
+    #[test]
+    fn wsl_mount_boundary_snapshot_and_shared_files() {
+        let Some(home) = fixture() else { return };
+        let cache = home.path().join(".cargo/registry/cache");
+        let archive = cache.join("registry/a.crate");
+        let pip = home.path().join("pip");
+        let uv = home.path().join("uv");
+        for dir in [archive.parent().unwrap(), &pip, &uv] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(&archive, "abc").unwrap();
+        fs::hard_link(&archive, pip.join("shared")).unwrap();
+        fs::write(uv.join("other"), "12345").unwrap();
+        let link = home.path().join("link");
+        let command = home.path().join("pip/command");
+        std::os::unix::fs::symlink("../uv/other", &command).unwrap();
+        assert_eq!(launcher(&command).unwrap(), uv.join("other"));
+        let foreign = home.path().join("pip/foreign");
+        std::os::unix::fs::symlink("/proc/../usr/bin/true", &foreign).unwrap();
+        assert!(launcher(&foreign).is_err());
+        std::os::unix::fs::symlink(&cache, &link).unwrap();
+        assert!(local(&link.join("registry")).is_err());
+        let roots = [("cargo", cache), ("pip", pip), ("uv", uv)]
+            .into_iter()
+            .map(|(provider, path)| Candidate {
+                provider,
+                path,
+                evidence: "test".into(),
+            })
+            .collect();
+        let mut report = ScanReport::default();
+        let buckets = measure::measure_roots(roots, &false.into(), &mut report, Some(&local), true);
+        let mut plan = Plan::default();
+        policy::from_report(
+            &mut plan,
+            home.path(),
+            &report,
+            Some(&local),
+            Some(&buckets),
+        );
+        policy::finish(&mut plan, &[]);
+        assert_eq!(report.total_bytes(), 8);
+        assert_eq!(plan.targets.len(), 3);
+        assert_eq!(plan.targets.iter().map(Target::size).sum::<u64>(), 8);
+        for target in plan.targets {
+            let row = &report.rows[target.wsl_row_index().unwrap()];
+            assert_eq!(row.bytes, Some(target.size()));
+            assert_eq!(target.selectable(), row.provider == "cargo");
+            assert!(!target.selected());
+            if let Ok(snapshot) = target.snapshot {
+                assert!(snapshot.valid());
+            }
+        }
+        let changed = |p: &Path| {
+            check(
+                p,
+                |part| Ok(if part == archive { 2 } else { 1 }),
+                |_| Ok(false),
+            )
+        };
+        let mut plan = Plan::default();
+        policy::from_report(
+            &mut plan,
+            home.path(),
+            &report,
+            Some(&changed),
+            Some(&buckets),
+        );
+        assert!(plan.targets.iter().all(|t| !t.selectable()));
+    }
+}

@@ -35,7 +35,7 @@ try {
 } finally {
     Remove-Item -LiteralPath $fixture.FullName
 }
-cargo test --locked --no-default-features --test architecture --test structure
+cargo test --locked --no-default-features
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 cargo test --locked
 exit $LASTEXITCODE

@@ -20,6 +20,17 @@ pub struct HistoryEntry {
     pub reclaimed_bytes: u64,
     /// Number of targets cleaned with `CleanStatus::Freed`.
     pub items_cleaned: usize,
+    /// Set on per-action records from a combined Windows/WSL review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// Confirmed progress only, independent of host space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_bytes: Option<u64>,
+    /// Includes scan failures and actions that never reached dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_complete: Option<bool>,
 }
 
 /// Aggregated lifetime and rolling 30-day savings across recorded cleanup runs.
@@ -78,6 +89,10 @@ pub fn build_history_entry(
         mode: mode_label.to_string(),
         reclaimed_bytes,
         items_cleaned,
+        environment: None,
+        status: None,
+        logical_bytes: None,
+        run_complete: None,
     })
 }
 
@@ -165,12 +180,20 @@ mod tests {
             mode: "trash".to_string(),
             reclaimed_bytes: 1024,
             items_cleaned: 2,
+            environment: None,
+            status: None,
+            logical_bytes: None,
+            run_complete: None,
         };
         let e2 = HistoryEntry {
             timestamp_unix: 1_700_100_000,
             mode: "permanent".to_string(),
             reclaimed_bytes: 4096,
             items_cleaned: 1,
+            environment: None,
+            status: None,
+            logical_bytes: None,
+            run_complete: None,
         };
 
         append_history(&log_path, &e1).unwrap();
@@ -208,6 +231,10 @@ mod tests {
                 mode: "permanent".to_string(),
                 reclaimed_bytes: 10_000,
                 items_cleaned: 3,
+                environment: None,
+                status: None,
+                logical_bytes: None,
+                run_complete: None,
             },
             // Exactly 30 days ago: included in last 30 days.
             HistoryEntry {
@@ -215,6 +242,10 @@ mod tests {
                 mode: "trash".to_string(),
                 reclaimed_bytes: 2_000,
                 items_cleaned: 1,
+                environment: None,
+                status: None,
+                logical_bytes: None,
+                run_complete: None,
             },
             // Recent run: included in both.
             HistoryEntry {
@@ -222,6 +253,10 @@ mod tests {
                 mode: "trash".to_string(),
                 reclaimed_bytes: 3_000,
                 items_cleaned: 2,
+                environment: None,
+                status: None,
+                logical_bytes: None,
+                run_complete: None,
             },
         ];
 

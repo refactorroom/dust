@@ -35,6 +35,8 @@ pub(crate) struct Stamp {
     pub len: u64,
     modified: SystemTime,
     created: Option<SystemTime>,
+    #[cfg(target_os = "linux")]
+    changed: Option<(i64, i64)>,
 }
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Snapshot {
@@ -46,6 +48,7 @@ pub(crate) struct Snapshot {
     manifest: Option<Stamp>,
     pub entries: BTreeMap<PathBuf, Stamp>,
     risk: Recovery,
+    wsl: bool,
 }
 fn require(ok: bool) -> std::io::Result<()> {
     if ok {
@@ -110,6 +113,10 @@ fn owned(p: &Path, _: &fs::Metadata) -> bool {
     }
 }
 pub(crate) fn stamp(p: &Path) -> std::io::Result<Stamp> {
+    scoped_stamp(p, false)
+}
+
+fn scoped_stamp(p: &Path, _wsl: bool) -> std::io::Result<Stamp> {
     let m = p.symlink_metadata()?;
     require(!platform::link(&m) && (m.is_dir() || m.is_file()))?;
     if !owned(p, &m) {
@@ -123,6 +130,14 @@ pub(crate) fn stamp(p: &Path) -> std::io::Result<Stamp> {
         len: m.len(),
         modified: m.modified()?,
         created: m.created().ok(),
+        // A writer can restore mtime after changing bytes. Check ctime on
+        // WSL files only. Claiming a directory changes its own ctime, and
+        // measurement already blocks duplicate hard links within the review.
+        #[cfg(target_os = "linux")]
+        changed: (_wsl && m.is_file()).then(|| {
+            use std::os::unix::fs::MetadataExt;
+            (m.ctime(), m.ctime_nsec())
+        }),
     })
 }
 pub(crate) fn parents(p: &Path) -> std::io::Result<Vec<Id>> {
@@ -173,6 +188,20 @@ pub(crate) fn protected(p: &Path) -> bool {
         || std::env::current_exe().is_ok_and(|v| v.starts_with(p))
 }
 impl Snapshot {
+    pub(crate) fn check_local(&self, path: &Path) -> std::io::Result<()> {
+        #[cfg(target_os = "linux")]
+        if self.wsl {
+            return crate::wsl_scope::local(path);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = path;
+        Ok(())
+    }
+
+    pub fn entry_stamp(&self, path: &Path) -> std::io::Result<Stamp> {
+        scoped_stamp(path, self.wsl)
+    }
+
     pub fn project(path: &Path, root: &Path, excludes: &[PathBuf]) -> Result<Self, String> {
         let snap = Self::capture(path, root, "projects").map_err(|e| e.to_string())?;
         if excludes
@@ -186,6 +215,26 @@ impl Snapshot {
     }
     #[cfg(unix)]
     pub fn matches_tree(&self, base: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.wsl {
+            let mut count = 0;
+            let mut matches = true;
+            let errors = crate::walk::guarded(
+                base,
+                &false.into(),
+                Some(&crate::wsl_scope::local),
+                |p, _| {
+                    count += 1;
+                    matches &= p
+                        .strip_prefix(base)
+                        .ok()
+                        .and_then(|rel| self.entries.get(rel))
+                        .is_some_and(|expected| self.entry_stamp(p).is_ok_and(|m| &m == expected));
+                    matches
+                },
+            );
+            return matches && errors.is_empty() && count == self.entries.len();
+        }
         #[cfg(target_os = "linux")]
         let Ok(mount) = mount_id(base) else {
             return false;
@@ -211,10 +260,45 @@ impl Snapshot {
         count == self.entries.len()
     }
     pub fn valid(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.wsl {
+            let mut paths = vec![];
+            let errors = crate::walk::guarded(
+                &self.path,
+                &false.into(),
+                Some(&crate::wsl_scope::local),
+                |p, _| {
+                    paths.push(p.to_owned());
+                    true
+                },
+            );
+            return errors.is_empty()
+                && Self::capture_inner(
+                    &self.path,
+                    &self.root,
+                    self.provider,
+                    Some(&crate::wsl_scope::local),
+                    &paths,
+                )
+                .is_ok_and(|s| s == *self);
+        }
         Self::capture(&self.path, &self.root, self.provider).is_ok_and(|s| s == *self)
     }
     fn capture(path: &Path, root: &Path, provider: &'static str) -> std::io::Result<Self> {
+        Self::capture_inner(path, root, provider, None, &[])
+    }
+    fn capture_inner(
+        path: &Path,
+        root: &Path,
+        provider: &'static str,
+        guard: crate::walk::Guard<'_>,
+        paths: &[PathBuf],
+    ) -> std::io::Result<Self> {
         use Recovery::*;
+        if let Some(check) = guard {
+            check(root)?;
+            check(path)?;
+        }
         let absolute = std::path::absolute(path)?;
         platform::validate_root(&absolute).map_err(std::io::Error::other)?;
         require(!platform::link(&absolute.symlink_metadata()?))?;
@@ -264,18 +348,17 @@ impl Snapshot {
             }
         };
         let mut entries = BTreeMap::new();
-        for entry in walkdir::WalkDir::new(&path)
-            .follow_root_links(false)
-            .same_file_system(true)
-        {
-            let entry = entry?;
-            let p = entry.path();
-            let m = stamp(p)?;
+        let mut record = |p: &Path| -> std::io::Result<()> {
+            if let Some(check) = guard {
+                check(p)?;
+            }
+            let m = scoped_stamp(p, guard.is_some())?;
             #[cfg(target_os = "linux")]
             require(mount_id(p)? == mount)?;
-            require(m.id.0 == parent_id.0 && (entry.depth() != 0 || m.dir))?;
-            let n = entry
+            require(m.id.0 == parent_id.0 && (p != path || m.dir))?;
+            let n = p
                 .file_name()
+                .unwrap()
                 .to_str()
                 .ok_or_else(|| std::io::Error::other("ambiguous filename"))?
                 .to_lowercase();
@@ -334,6 +417,20 @@ impl Snapshot {
                 }
             }
             entries.insert(rel.to_owned(), m);
+            Ok(())
+        };
+        if guard.is_some() {
+            require(paths.first().is_some_and(|p| p == &path))?;
+            for p in paths {
+                record(p)?;
+            }
+        } else {
+            for entry in walkdir::WalkDir::new(&path)
+                .follow_root_links(false)
+                .same_file_system(true)
+            {
+                record(entry?.path())?;
+            }
         }
         require(entries.values().any(|m| !m.dir))?;
         if name == "node_modules"
@@ -355,10 +452,16 @@ impl Snapshot {
             manifest,
             entries,
             risk,
+            wsl: guard.is_some(),
         })
     }
 }
 impl Target {
+    /// Source row in the report returned by the same combined review scan.
+    pub fn wsl_row_index(&self) -> Option<usize> {
+        self.wsl_row
+    }
+
     pub fn recovery(&self) -> Recovery {
         self.snapshot.as_ref().map_or(Recovery::Unknown, |s| s.risk)
     }
@@ -366,7 +469,7 @@ impl Target {
         !matches!(self.recovery(), Recovery::Unknown | Recovery::Sensitive)
     }
     pub fn selected(&self) -> bool {
-        self.recovery() == Recovery::Rebuildable
+        self.wsl_row.is_none() && self.recovery() == Recovery::Rebuildable
     }
     pub fn evidence(&self) -> &str {
         match &self.snapshot {
@@ -393,19 +496,8 @@ pub(crate) fn total<'a>(rows: impl Iterator<Item = &'a Target>) -> u64 {
 }
 pub(crate) fn globals(plan: &mut Plan, c: Caches) {
     use CleanCategory::*;
-    let mut req = ScanRequest::default();
-    for (enabled, names) in [
-        (c.go, "go gopls golangci-lint"),
-        (c.rust, "cargo"),
-        (c.node, "npm pnpm yarn bun playwright"),
-        (c.python, "pip uv"),
-        (c.system && cfg!(target_os = "macos"), "macos"),
-    ] {
-        if enabled {
-            req.ecosystems
-                .extend(names.split_whitespace().map(String::from))
-        }
-    }
+    let req = global_request(c);
+
     for (enabled, cat) in [
         (c.docker, Docker),
         (c.jvm, Jvm),
@@ -424,11 +516,70 @@ pub(crate) fn globals(plan: &mut Plan, c: Caches) {
     }
     let Some(home) = dirs::home_dir() else { return };
     let report = Plan::inspect(&req, &false.into());
-    for w in report.warnings {
-        plan.skipped
-            .push(crate::cleaners::skipped_result("Discovery", System, &w))
+    from_report(plan, &home, &report, None, None);
+}
+
+pub(crate) fn global_request(c: Caches) -> ScanRequest {
+    let mut req = ScanRequest::default();
+    for (enabled, names) in [
+        (c.go, "go gopls golangci-lint"),
+        (c.rust, "cargo"),
+        (c.node, "npm pnpm yarn bun playwright"),
+        (c.python, "pip uv"),
+        (c.system && cfg!(target_os = "macos"), "macos"),
+    ] {
+        if enabled {
+            req.ecosystems
+                .extend(names.split_whitespace().map(String::from))
+        }
     }
-    for row in report.rows {
+    req
+}
+
+impl Plan {
+    /// Native side of a combined Windows and WSL review. Keep measurements
+    /// for blocked rows without changing selection defaults for native scans.
+    pub fn combined_globals(
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> std::io::Result<(Plan, crate::ScanReport)> {
+        let home = crate::providers::home(None)?;
+        Ok(Self::measured_globals(cancel, &home, None))
+    }
+
+    pub(crate) fn measured_globals(
+        cancel: &std::sync::atomic::AtomicBool,
+        home: &Path,
+        guard: crate::walk::Guard<'_>,
+    ) -> (Plan, crate::ScanReport) {
+        let request = global_request(Caches {
+            go: true,
+            rust: true,
+            node: true,
+            python: true,
+            ..Caches::default()
+        });
+        let (report, buckets) = Self::inspect_guarded(&request, cancel, guard, true);
+        let mut plan = Plan::default();
+        from_report(&mut plan, home, &report, guard, Some(&buckets));
+        finish(&mut plan, &[]);
+        (plan, report)
+    }
+}
+
+pub(crate) fn from_report(
+    plan: &mut Plan,
+    home: &Path,
+    report: &crate::ScanReport,
+    guard: crate::walk::Guard<'_>,
+    measured: Option<&[crate::measure::Buckets]>,
+) {
+    use CleanCategory::*;
+    for w in &report.warnings {
+        plan.skipped
+            .push(crate::cleaners::skipped_result("Discovery", System, w))
+    }
+    for (index, row) in report.rows.iter().enumerate() {
+        let wsl_row = measured.map(|_| index);
         let category = match row.provider {
             "cargo" => Rust,
             "go" | "gopls" | "golangci-lint" => Go,
@@ -441,9 +592,9 @@ pub(crate) fn globals(plan: &mut Plan, c: Caches) {
             "cargo" => p == &home.join(".cargo/registry/cache"),
             #[cfg(target_os = "macos")]
             "go" if row.evidence == crate::providers::GO_FALLBACK => false,
-            "go" => p == &platform::go_cache_fallback(&home),
-            "npm" => p == &platform::npm_cache_fallback(&home),
-            "playwright" => platform::go_cache_fallback(&home)
+            "go" => p == &platform::go_cache_fallback(home),
+            "npm" => p == &platform::npm_cache_fallback(home),
+            "playwright" => platform::go_cache_fallback(home)
                 .parent()
                 .is_some_and(|d| p == &d.join("ms-playwright")),
             _ => false,
@@ -465,34 +616,57 @@ pub(crate) fn globals(plan: &mut Plan, c: Caches) {
         if approved
             && row.complete
             && row.warnings.is_empty()
-            && p.starts_with(&home)
+            && p.starts_with(home)
+            && guard.is_none_or(|check| check(p).is_ok())
             && p.symlink_metadata().is_ok_and(|m| !platform::link(&m))
             && p.canonicalize().is_ok_and(|v| {
                 home.canonicalize()
-                    .is_ok_and(|h| v == h.join(p.strip_prefix(&home).unwrap()))
+                    .is_ok_and(|h| v == h.join(p.strip_prefix(home).unwrap()))
             })
         {
-            if let Ok(children) =
-                fs::read_dir(p).and_then(|dir| dir.collect::<std::io::Result<Vec<_>>>())
-            {
-                let mut children = children;
-                children.sort_by_key(|e| e.file_name());
-                for child in children {
-                    let path = child.path();
-                    let snapshot =
-                        Snapshot::capture(&path, p, row.provider).map_err(|e| e.to_string());
+            let children = if let Some(buckets) = measured {
+                Some(
+                    buckets[index]
+                        .iter()
+                        .map(|(p, b)| (p.clone(), Some(b)))
+                        .collect::<Vec<_>>(),
+                )
+            } else {
+                fs::read_dir(p)
+                    .and_then(|dir| {
+                        dir.map(|e| Ok((e?.path(), None)))
+                            .collect::<std::io::Result<Vec<_>>>()
+                    })
+                    .ok()
+            };
+            if let Some(mut children) = children {
+                children.sort_by(|a, b| a.0.cmp(&b.0));
+                let empty = children.is_empty();
+                for (path, bucket) in children {
+                    let snapshot = Snapshot::capture_inner(
+                        &path,
+                        p,
+                        row.provider,
+                        guard,
+                        bucket.map_or(&[], |b| b.paths.as_slice()),
+                    )
+                    .map_err(|e| e.to_string());
                     plan.targets.push(Target {
-                        label: format!("{label} / {}", child.file_name().to_string_lossy()),
+                        wsl_row,
+                        label: format!("{label} / {}", path.file_name().unwrap().to_string_lossy()),
                         category,
-                        size: 0,
+                        size: bucket.map_or(0, |b| b.bytes),
                         action: crate::Action::Project(path),
                         snapshot,
                     });
                 }
-                continue;
+                if !empty || measured.is_none() {
+                    continue;
+                }
             }
         }
         plan.targets.push(Target {
+            wsl_row,
             label: format!(
                 "{label} / {}",
                 p.file_name().unwrap_or_default().to_string_lossy()
@@ -511,7 +685,9 @@ pub(crate) fn finish(plan: &mut Plan, projects: &[ScanConfig]) {
     let mut paths = vec![];
     for (i, t) in plan.targets.iter_mut().enumerate() {
         if let Ok(s) = &t.snapshot {
-            t.size = s.entries.values().filter(|v| !v.dir).map(|v| v.len).sum();
+            if t.wsl_row.is_none() {
+                t.size = s.entries.values().filter(|v| !v.dir).map(|v| v.len).sum();
+            }
             paths.push((s.path.clone(), i));
         }
     }
@@ -546,7 +722,7 @@ fn npm_blob(p: &Path) -> bool {
     }
 }
 #[cfg(target_os = "linux")]
-fn mount_id(p: &Path) -> std::io::Result<u64> {
+pub(crate) fn mount_id(p: &Path) -> std::io::Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let name = std::ffi::CString::new(p.as_os_str().as_bytes())?;
     let mut st = std::mem::MaybeUninit::<libc::statx>::uninit();
