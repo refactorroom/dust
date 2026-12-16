@@ -26,6 +26,13 @@ fn dust(home: &Path, args: &[&str]) -> Output {
     command.args(args).stdin(Stdio::piped()).output().unwrap()
 }
 
+fn assert_native_output(text: &str) {
+    // Native path validation mentions WSL even when no distribution was queried.
+    // The recording executable below separately detects actual launches.
+    let output = text.replace("ambiguous, network, WSL or filesystem root", "");
+    assert!(!output.contains("WSL"), "Unexpected WSL output: {text}");
+}
+
 fn check_native(home: &Path) {
     let bucket = home.join("go-build/aa");
     std::fs::create_dir_all(&bucket).unwrap();
@@ -39,10 +46,10 @@ fn check_native(home: &Path) {
         let native = dust(home, &args);
         assert!(native.status.success());
         let stdout = String::from_utf8_lossy(&native.stdout);
-        assert!(!stdout.contains("WSL"));
+        assert_native_output(&stdout);
         assert_eq!(std::fs::read(&payload).unwrap(), b"dust");
         assert!(stdout.contains(expected), "{stdout}");
-        assert!(!String::from_utf8_lossy(&native.stderr).contains("WSL"));
+        assert_native_output(&String::from_utf8_lossy(&native.stderr));
     }
 }
 
