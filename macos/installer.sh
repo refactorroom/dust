@@ -24,9 +24,25 @@ pkgbuild --root "$work/root" --component-plist "$work/components.plist" \
     --install-location /Applications --identifier dev.refactorroom.dust.pkg \
     --version "$version" "$work/Dust.pkg"
 
+mkdir "$work/resources"
+# Center a 128-point mascot in Installer's left column, with Retina resolution.
+swift - "$app/Contents/Resources/mascot.png" "$work/resources/Dust.tiff" <<'SWIFT'
+import AppKit
+let logo = NSImage(contentsOfFile: CommandLine.arguments[1])!
+let canvas = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 360, pixelsHigh: 360,
+    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: canvas)
+logo.draw(in: NSRect(x: 52, y: 52, width: 256, height: 256))
+NSGraphicsContext.current = nil
+canvas.size = NSSize(width: 180, height: 180)
+try canvas.tiffRepresentation(using: .lzw, factor: 0)!.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+SWIFT
 cat > "$work/Distribution" <<XML
 <installer-gui-script minSpecVersion="2">
     <title>Dust $version</title>
+    <background file="Dust.tiff" alignment="bottomleft" scaling="none"/>
+    <background-darkAqua file="Dust.tiff" alignment="bottomleft" scaling="none"/>
     <options customize="never" require-scripts="false" hostArchitectures="$arch"/>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
     <volume-check>
@@ -39,7 +55,16 @@ cat > "$work/Distribution" <<XML
     <pkg-ref id="dev.refactorroom.dust.pkg" version="$version">Dust.pkg</pkg-ref>
 </installer-gui-script>
 XML
-productbuild --distribution "$work/Distribution" --package-path "$work" "$work/$name"
+productbuild --distribution "$work/Distribution" --resources "$work/resources" \
+    --package-path "$work" "$work/$name"
+# Finder stores a custom file icon separately from the package contents.
+swift - "$app/Contents/Resources/Dust.icns" "$work/$name" <<'SWIFT'
+import AppKit
+guard let icon = NSImage(contentsOfFile: CommandLine.arguments[1]),
+      NSWorkspace.shared.setIcon(icon, forFile: CommandLine.arguments[2], options: []) else {
+    fatalError("Could not set the Dust installer icon")
+}
+SWIFT
 mv "$work/$name" "build/$name"
 cd build
 shasum -a 256 "$name" > "$name.sha256"
