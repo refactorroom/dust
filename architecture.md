@@ -1,30 +1,38 @@
 # Dust architecture
 
-Dust has one Rust library and one executable. The library discovers caches and project artifacts, estimates their sizes, and runs cleanup. The executable handles user input, confirmation, and output for three interfaces. The macOS app launches the executable as a subprocess.
+Dust has one Rust library, one CLI/TUI executable, a native SwiftUI app on macOS, and a lightweight pure-Rust desktop shell for Windows and Linux. The library discovers caches and project artifacts, estimates their sizes, and runs cleanup. The executable handles user input, confirmation, and output for the CLI, TUI, and macOS desktop subprocess protocol.
 
 ## Project structure
 
 ```text
 src/
 ├── lib.rs              Library API, plans, targets and desktop selection
+├── config.rs           TOML configuration, excludes, pins and defaults
 ├── cleaners/           Cache registry in mod.rs and one module per family
+├── platform.rs         Non-lossy path identity and file manager reveal checks
 ├── policy.rs           Recovery classification and identity snapshots
+├── projects.rs         Project Explorer discovery, ownership, git guard and planning
 ├── review.rs           Selection, preview and confirmation
-├── execution.rs        Revalidation and deletion
+├── execution.rs        Revalidation, execution-time pin recheck and deletion
 ├── recycle.rs          Native Trash, journal and restore
 ├── scanner.rs          Project discovery and artifact matching
-├── utils.rs            Filesystem checks and external commands
+├── utils.rs            Filesystem checks, Activity boundary and external commands
 └── frontend/           Binary crate
     ├── main.rs         Dispatch
     ├── cli.rs          Argument parsing and noninteractive cleanup
-    ├── desktop.rs      Swift protocol adapter
+    ├── desktop.rs      Swift protocol adapter (--desktop and --desktop-projects)
+    ├── projects.rs     `dust projects` subcommands (scan, list, clean, pin, unpin)
     ├── ui.rs           CLI output and shared formatting
     └── tui/
         ├── mod.rs      State, input, terminal lifecycle and worker
         └── render.rs   Ratatui layout and drawing
+desktop/
+├── Cargo.toml          Standalone workspace for Windows/Linux desktop GUI
+└── src/                Pure-Rust egui/eframe + rfd Project Explorer shell
 tests/
 ├── structure.rs        Module ownership and file placement
 ├── architecture.rs     Library contracts without frontend dependencies
+├── projects_explorer.rs Cross-platform Project Explorer acceptance suite
 └── cli.rs              Binary behavior in temporary homes
 macos/                  Swift app and packaging
 ```
@@ -35,14 +43,19 @@ Cargo uses [the binary path in Cargo.toml](Cargo.toml) to keep the frontend modu
 
 ```mermaid
 flowchart TD
-    Swift["macOS app · Cache.swift"] -->|"dust-cli --desktop"| Main
+    Swift["macOS app · SwiftUI"] -->|"dust-cli --desktop / --desktop-projects"| Main
+    DesktopShell["Windows/Linux GUI · desktop/ (egui/eframe + rfd)"] -->|"dust library"| Projects["Project Explorer · projects.rs"]
     Shell["Shell"] --> Main["src/frontend/main.rs"]
     Main --> CLI["CLI · cli.rs"]
+    Main --> ProjectsCLI["Projects CLI · frontend/projects.rs"]
     Main --> TUI["Checklist · tui/mod.rs"]
     Main --> Desktop["Desktop protocol · desktop.rs"]
     CLI --> Plan["Plan::scan → CleanupPlan → ConfirmedPlan"]
     TUI --> Plan
     Desktop --> Plan
+    ProjectsCLI --> Projects
+    Desktop --> Projects
+    Projects --> Plan
     Plan --> Scanner["Project scanner"]
     Plan --> Registry["Providers + policy snapshots"]
     Scanner --> Utils["Filesystem and command helpers"]
@@ -59,9 +72,22 @@ The default `frontend` feature enables the executable and its presentation depen
 4. [Review](src/review.rs) binds exact rows, deduplicated logical sizes and mode to a single-use preview. Changes invalidate confirmation.
 5. [Execution](src/execution.rs) verifies the snapshot again and reports each outcome. [Trash adapters](src/recycle.rs) record moves and validate native receipts for no-replace restoration.
 
-## Desktop protocol
+## Project Explorer (`src/projects.rs`)
 
-[Swift](macos/Cache.swift) holds a live [Rust session](src/frontend/desktop.rs) for the global scan. Version 1 uses newline-delimited JSON. When the user reviews eligible caches, the app requests a preview by session row IDs, then presents the paths, impact and permanent deletion total. Confirmation sends the current token to the same process. Closing the session loses that authority. Legacy name-based requests support inspection only.
+[src/projects.rs](src/projects.rs) implements the library-level Project Explorer (`explore_projects`, `filter_and_sort_projects`, and `plan_from_project_artifacts`):
+
+- **Nearest valid manifest:** Associates each artifact with its nearest valid Rust, Node, or Python manifest rather than an arbitrary ancestor.
+- **Shared workspace ownership:** Detects Cargo and Node workspace roots and records member ownership evidence (`WorkspaceOwnership`) on shared artifacts.
+- **Git-tracked guard:** Blocks uncertain `dist` and `build` directories when git repository evidence is unavailable or tracked files are present.
+- **Inactivity boundary:** Uses `Activity` from [src/utils.rs](src/utils.rs) (`age >= DAYS * 86,400s`, skipping `.git` and known generated trees); unknown, future, or unreadable modification times map to `Activity::Unknown` and are never eligible under `--older-than`.
+- **Pin persistence:** Respects `pins` stored in [src/config.rs](src/config.rs), with execution-time pin rechecking in [src/execution.rs](src/execution.rs).
+
+## Desktop GUI & Protocol
+
+Dust retains its native SwiftUI app on macOS (`macos/`) while adding a lightweight pure-Rust `egui`/`eframe` + `rfd` desktop shell in `desktop/` for Windows and Linux:
+
+- **macOS (`macos/`):** Holds live Rust subprocess sessions via [src/frontend/desktop.rs](src/frontend/desktop.rs). Legacy `--desktop --permanent --yes` startup remains global-caches-only. The Project Explorer tab uses `--desktop-projects` NDJSON sessions with `NSOpenPanel` folder picking, Trash review, `⌘R` refresh, keyboard navigation, focus restoration, and `accessibilityReduceMotion` support.
+- **Windows & Linux (`desktop/`):** Standalone Cargo workspace linking the `dust` library (`default-features = false`) directly, avoiding Swift/WebView/Node runtime overhead while providing native folder picking (`rfd`) and Project Explorer scan, filter, pin, and Trash cleanup flows.
 
 ## Safety and extension points
 

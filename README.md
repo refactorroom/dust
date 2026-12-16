@@ -56,11 +56,29 @@ Download the archive for your platform from the [GitHub Releases](../../releases
 Build on macOS 14 or later with the Xcode Command Line Tools and a stable [Rust toolchain](https://rustup.rs/).
 
 ```sh
-make build
+make app
 open ./build/Dust.app
 ```
 
-Run `make installer` to create a package for your Mac’s architecture and a matching SHA-256 checksum in `build/`.
+`make build` is an alias for `make app`. Run `make installer` to create a package for your Mac’s architecture and a matching SHA-256 checksum in `build/`.
+
+The macOS app includes a **Global Caches** view and a **Project Explorer** tab (with folder picker, Trash review, `⌘R` refresh, keyboard navigation, and Reduce Motion support).
+
+### Windows and Linux (Desktop GUI)
+
+Windows and Linux use a lightweight pure-Rust desktop shell (`desktop/`) built with `egui`/`eframe` and `rfd` for the Project Explorer:
+
+```sh
+# Run directly from source
+cargo run --manifest-path desktop/Cargo.toml
+
+# Or build a release binary (outputs build/dust-desktop on Unix)
+make desktop
+# Or directly with Cargo:
+cargo build --manifest-path desktop/Cargo.toml --release
+```
+
+On Linux, building `desktop/` from source requires GTK 3, xkbcommon, and Wayland development headers (for example, `libgtk-3-dev libxkbcommon-dev libwayland-dev` on Debian/Ubuntu).
 
 Open **Review Cleanup** to check eligible paths and sizes. **Permanently Delete** bypasses Trash. Choose Cancel to leave files in place.
 
@@ -192,7 +210,26 @@ dust --projects ~/Workspaces --older-than 30 -n
 dust --projects ~/Workspaces --older-than 30 --trash
 ```
 
-The age filter uses the latest modification time in each project, skipping `.git` and build or dependency directories. It applies only to project artifacts. Replace old `dust --projects PATH -y` scripts with `dust --projects PATH -n`, then `dust --projects PATH --trash --yes` or `dust --projects PATH --permanent --yes`. Without both terminal input and output a mutation requires an explicit mode and --yes. Protection always applies.
+The age filter uses the latest modification time in each project, skipping `.git` and known generated trees (`node_modules`, `target`, `.next`, `.nuxt`, `dist`, `build`, `__pycache__`, `.venv`, `venv`, `.turbo`, `.parcel-cache`). A project is eligible only when `age >= DAYS * 86,400s`; unknown, future, or unreadable modification times are treated as `Activity::Unknown` and are never eligible under `--older-than`. It applies only to project artifacts. Replace old `dust --projects PATH -y` scripts with `dust --projects PATH -n`, then `dust --projects PATH --trash --yes` or `dust --projects PATH --permanent --yes`. Without both terminal input and output a mutation requires an explicit mode and --yes. Protection always applies.
+
+### Project Explorer (`dust projects`)
+
+Use `dust projects` to inspect, filter, pin, and clean project artifacts across one or more workspace roots:
+
+```sh
+dust projects scan ~/Workspaces
+dust projects scan ~/Workspaces --aggressive --older-than 30 --json
+dust projects list ~/Workspaces --search api --stack rust --sort size
+dust projects clean ~/Workspaces --older-than 30 --dry-run
+dust projects clean ~/Workspaces --older-than 30 --trash --yes
+dust projects pin ~/Workspaces/critical-repo
+dust projects unpin ~/Workspaces/critical-repo
+```
+
+- `scan`: Discovers projects by nearest valid manifest, computes shared workspace ownership evidence, and guards uncertain `dist`/`build` directories when git repository evidence is unavailable.
+- `list`: Filters by `--search` substring and `--stack` (`rust`, `node`, `python`, `mixed`), and sorts by `--sort` (`size`, `oldest`, `newest`, `name`).
+- `clean`: Previews (`-n` / `--dry-run`) or cleans eligible artifacts (`--trash` or `--permanent`, with `--yes` for non-interactive runs), rechecking pinned paths at execution time.
+- `pin` / `unpin`: Persists pinned project or artifact paths in `config.toml` (`pins`) so they are skipped during cleanup.
 
 ### Scripting, History, and Scheduled Runs
 
@@ -257,9 +294,12 @@ Use `--config PATH` to load an explicit file instead of the default path. CLI fl
 # Workspace roots scanned automatically when launching the TUI without --projects.
 project_roots = ["~/Workspaces", "~/Projects"]
 
-# Paths pinned against scanning or deletion. Any target matching or nested
+# Paths excluded from scanning or deletion. Any target matching or nested
 # under an excluded path is skipped.
 exclude = ["~/Workspaces/critical-repo"]
+
+# Paths pinned via `dust projects pin` (skipped during cleanup).
+pins = []
 
 [defaults]
 trash = true

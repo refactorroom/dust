@@ -47,6 +47,19 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
+      - name: Install Linux desktop GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev
+
+      - name: Test & build desktop GUI (Linux & Windows)
+        if: runner.os == 'Linux' || runner.os == 'Windows'
+        run: |
+          cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
+          cargo test --manifest-path desktop/Cargo.toml --locked
+          cargo build --manifest-path desktop/Cargo.toml --locked
+
       - name: Build and verify macOS installer
         if: runner.os == 'macOS'
         run: |
