@@ -38,18 +38,34 @@ NSGraphicsContext.current = nil
 canvas.size = NSSize(width: 180, height: 180)
 try canvas.tiffRepresentation(using: .lzw, factor: 0)!.write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
 SWIFT
+cp "macos/installer/$version.rtf" "$work/resources/Welcome.rtf"
 cat > "$work/Distribution" <<XML
 <installer-gui-script minSpecVersion="2">
     <title>Dust $version</title>
     <background file="Dust.tiff" alignment="bottomleft" scaling="none"/>
     <background-darkAqua file="Dust.tiff" alignment="bottomleft" scaling="none"/>
-    <options customize="never" require-scripts="false" hostArchitectures="$arch"/>
+    <welcome file="Welcome.rtf" mime-type="text/rtf"/>
+    <options customize="always" require-scripts="true" hostArchitectures="$arch"/>
     <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
     <volume-check>
         <allowed-os-versions><os-version min="$minimum"/></allowed-os-versions>
     </volume-check>
-    <choices-outline><line choice="dust"/></choices-outline>
-    <choice id="dust" title="Dust" visible="false">
+    <script><![CDATA[
+        function hasDust() {
+            var info = system.files.plistAtPath('/Applications/Dust.app/Contents/Info.plist');
+            return !!info && info.CFBundleIdentifier === 'dev.refactorroom.dust';
+        }
+    ]]></script>
+    <choices-outline>
+        <line choice="install"/>
+        <line choice="update"/>
+    </choices-outline>
+    <choice id="install" title="Install Dust $version" visible="!hasDust()" selected="!hasDust()" enabled="false"
+            description="Adds Dust to your Applications folder.">
+        <pkg-ref id="dev.refactorroom.dust.pkg"/>
+    </choice>
+    <choice id="update" title="Update Dust to $version" visible="hasDust()" selected="hasDust()" enabled="false"
+            description="Replaces the copy in Applications, even if it already has this version. Your caches are kept.">
         <pkg-ref id="dev.refactorroom.dust.pkg"/>
     </choice>
     <pkg-ref id="dev.refactorroom.dust.pkg" version="$version">Dust.pkg</pkg-ref>

@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-26-intel, windows-latest]
+        os: [ubuntu-latest, macos-26, macos-26-intel, windows-latest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -42,9 +42,19 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      - name: Check bundled desktop app
+      - name: Build and verify macOS installer
         if: runner.os == 'macOS'
-        run: make app
+        run: |
+          make installer
+          sh macos/check-installer.sh
+
+      - name: Upload macOS installer
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dust-macOS-${{ runner.arch }}
+          path: build/Dust-*-macOS-*.pkg
+          if-no-files-found: error
 
   build-release:
     name: Build Release (${{ matrix.name }})
@@ -137,7 +147,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: build-release
+    needs: [test, build-release]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
@@ -151,7 +161,13 @@ jobs:
 
       - name: Generate SHA256 checksums
         working-directory: release-assets
-        run: sha256sum *.tar.gz *.zip > SHA256SUMS.txt
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          for arch in arm64 x86_64; do
+            test -s "Dust-$version-macOS-$arch.pkg"
+          done
+          sha256sum *.pkg *.tar.gz *.zip > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
 
       - name: Upload release assets
         uses: softprops/action-gh-release@v2
