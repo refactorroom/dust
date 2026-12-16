@@ -59,7 +59,10 @@ fn acceptance_project_explorer_end_to_end() {
     )
     .unwrap();
     write_bytes(&js_repo.join("node_modules/pkg/index.js"), 1_000);
-    write_bytes(&js_repo.join("packages/web/node_modules/web-dep/index.js"), 500);
+    write_bytes(
+        &js_repo.join("packages/web/node_modules/web-dep/index.js"),
+        500,
+    );
     write_bytes(&js_repo.join("dist/bundle.js"), 250);
 
     run_git(&js_repo, &["init"]);
@@ -323,13 +326,12 @@ mod windows_acceptance {
             if Path::new(&format!("{drive}\\")).exists() {
                 continue;
             }
-            if let Ok(status) = Command::new("subst")
-                .arg(&drive)
-                .arg(target)
-                .status()
-            {
+            if let Ok(status) = Command::new("subst").arg(&drive).arg(target).status() {
                 if status.success() {
-                    return Some((SubstGuard(Some(drive.clone())), PathBuf::from(format!("{drive}\\"))));
+                    return Some((
+                        SubstGuard(Some(drive.clone())),
+                        PathBuf::from(format!("{drive}\\")),
+                    ));
                 }
             }
         }
@@ -545,7 +547,10 @@ mod linux_acceptance {
             .find(|p| p.root == non_utf8_fe)
             .expect("proj-\\xfe should be discovered");
         assert!(ff_entry.pinned);
-        assert!(!fe_entry.pinned, "pinning proj-\\xff must not collide with proj-\\xfe");
+        assert!(
+            !fe_entry.pinned,
+            "pinning proj-\\xff must not collide with proj-\\xfe"
+        );
     }
 
     #[test]

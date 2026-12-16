@@ -64,22 +64,6 @@ open ./build/Dust.app
 
 The macOS app includes a **Global Caches** view and a **Project Explorer** tab (with folder picker, Trash review, `⌘R` refresh, keyboard navigation, and Reduce Motion support).
 
-### Windows and Linux (Desktop GUI)
-
-Windows and Linux use a lightweight pure-Rust desktop shell (`desktop/`) built with `egui`/`eframe` and `rfd` for the Project Explorer:
-
-```sh
-# Run directly from source
-cargo run --manifest-path desktop/Cargo.toml
-
-# Or build a release binary (outputs build/dust-desktop on Unix)
-make desktop
-# Or directly with Cargo:
-cargo build --manifest-path desktop/Cargo.toml --release
-```
-
-On Linux, building `desktop/` from source requires GTK 3, xkbcommon, and Wayland development headers (for example, `libgtk-3-dev libxkbcommon-dev libwayland-dev` on Debian/Ubuntu).
-
 Open **Review Cleanup** to check eligible paths and sizes. **Permanently Delete** bypasses Trash. Choose Cancel to leave files in place.
 
 Use **Rescan** (`⌘R`) to refresh the list. The bunny hops when the scan finishes. Turn on Reduce Motion in macOS Accessibility settings to skip the animations.
@@ -87,6 +71,23 @@ Use **Rescan** (`⌘R`) to refresh the list. The bunny hops when the scan finish
 Click a row with a chevron to see individual sizes and Clean buttons. Go separates modules, build and test results, and fuzz data. Cargo, npm, and Xcode DerivedData also have separate cleanup options. The main row’s Clean button still cleans the whole group.
 
 For Trash, local project folders, dry runs and scripts, use the terminal tools below. The previews use sample data.
+
+### Windows and Linux (Desktop GUI)
+
+Windows and Linux use a lightweight pure-Rust desktop shell (`desktop/`) built with `egui`/`eframe` and `rfd` for the Project Explorer:
+
+```sh
+# Run directly from source (Windows, Linux, or macOS)
+cargo run --manifest-path desktop/Cargo.toml
+
+# Build a release binary with Cargo
+cargo build --manifest-path desktop/Cargo.toml --release
+
+# Or on Linux/macOS only, install into build/dust-desktop:
+make desktop
+```
+
+On Linux, building `desktop/` from source requires GTK 3, xkbcommon, and Wayland development headers (for example, `libgtk-3-dev libxkbcommon-dev libwayland-dev` on Debian/Ubuntu).
 
 ### Rust CLI and TUI on all platforms
 

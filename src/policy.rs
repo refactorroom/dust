@@ -358,11 +358,7 @@ impl Snapshot {
             #[cfg(target_os = "linux")]
             require(mount_id(p)? == mount)?;
             require(m.id.0 == parent_id.0 && (p != path || m.dir))?;
-            let n = p
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .to_lowercase();
+            let n = p.file_name().unwrap().to_string_lossy().to_lowercase();
             let rel = p.strip_prefix(&path).unwrap();
             if [
                 ".ssh",

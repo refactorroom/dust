@@ -183,7 +183,11 @@ fn candidate_kind(
             SiblingRequirement::PackageJson,
             false,
         )),
-        "target" => Some((ArtifactKind::CargoTarget, SiblingRequirement::CargoToml, false)),
+        "target" => Some((
+            ArtifactKind::CargoTarget,
+            SiblingRequirement::CargoToml,
+            false,
+        )),
         "__pycache__" => Some((
             ArtifactKind::PyCache,
             SiblingRequirement::PythonSourceOrManifest,
@@ -191,7 +195,9 @@ fn candidate_kind(
         )),
         ".next" if aggressive => Some((ArtifactKind::Next, SiblingRequirement::PackageJson, true)),
         ".nuxt" if aggressive => Some((ArtifactKind::Nuxt, SiblingRequirement::PackageJson, true)),
-        ".turbo" if aggressive => Some((ArtifactKind::Turbo, SiblingRequirement::PackageJson, true)),
+        ".turbo" if aggressive => {
+            Some((ArtifactKind::Turbo, SiblingRequirement::PackageJson, true))
+        }
         ".parcel-cache" if aggressive => Some((
             ArtifactKind::ParcelCache,
             SiblingRequirement::PackageJson,
@@ -518,8 +524,7 @@ pub fn explore_projects(
             }
             let name = path.file_name().unwrap().to_string_lossy();
             let parent = path.parent().unwrap();
-            if let Some((kind, requirement, aggressive)) =
-                candidate_kind(&name, options.aggressive)
+            if let Some((kind, requirement, aggressive)) = candidate_kind(&name, options.aggressive)
             {
                 if satisfies_requirement(parent, requirement, &mut warnings) {
                     grouped
@@ -606,8 +611,9 @@ pub fn explore_projects(
                         if matches!(item.kind, ArtifactKind::Dist | ArtifactKind::Build) =>
                     {
                         eligible = false;
-                        blocked_reason =
-                            Some("repository evidence unavailable for aggressive match".to_string());
+                        blocked_reason = Some(
+                            "repository evidence unavailable for aggressive match".to_string(),
+                        );
                     }
                     GitGuardResult::Untracked | GitGuardResult::Unavailable => {}
                 }
@@ -730,8 +736,9 @@ pub fn filter_and_sort_projects<'a>(
         ProjectSort::ActivityOldest => {
             activity_cmp_oldest_first(&a.activity, &b.activity).then_with(|| a.root.cmp(&b.root))
         }
-        ProjectSort::ActivityNewest => activity_cmp_oldest_first(&b.activity, &a.activity)
-            .then_with(|| a.root.cmp(&b.root)),
+        ProjectSort::ActivityNewest => {
+            activity_cmp_oldest_first(&b.activity, &a.activity).then_with(|| a.root.cmp(&b.root))
+        }
     });
 
     filtered
@@ -760,10 +767,7 @@ pub fn plan_from_project_artifacts(
                 .unwrap_or_else(|| project.root.parent().unwrap_or(&project.root));
 
             let label = if multi_root {
-                match (
-                    scan_root.file_name(),
-                    artifact.path.strip_prefix(scan_root),
-                ) {
+                match (scan_root.file_name(), artifact.path.strip_prefix(scan_root)) {
                     (Some(root_name), Ok(rel)) => {
                         PathBuf::from(root_name).join(rel).display().to_string()
                     }
@@ -1189,8 +1193,12 @@ mod tests {
         assert_eq!(by_name[0].name, "alpha-rust");
         assert_eq!(by_name[1].name, "beta-mixed");
 
-        let only_mixed =
-            filter_and_sort_projects(&report.projects, "beta", Some(ProjectStack::Mixed), ProjectSort::SizeDesc);
+        let only_mixed = filter_and_sort_projects(
+            &report.projects,
+            "beta",
+            Some(ProjectStack::Mixed),
+            ProjectSort::SizeDesc,
+        );
         assert_eq!(only_mixed.len(), 1);
         assert_eq!(only_mixed[0].name, "beta-mixed");
     }

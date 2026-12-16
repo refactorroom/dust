@@ -38,4 +38,6 @@ try {
 cargo test --locked --no-default-features
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 cargo test --locked
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+cargo test --manifest-path desktop/Cargo.toml --locked
 exit $LASTEXITCODE
