@@ -35,6 +35,11 @@ fn discovered_targets_keep_their_identity_across_worker_handoff() -> std::io::Re
         std::path::Path::new("small/target")
     );
 
+    assert!(
+        small.selected(),
+        "Expected rebuildable output: {}",
+        small.evidence()
+    );
     let mut review = plan.review(DeleteMode::Permanent);
     review.select(0, false, false).unwrap();
     let confirmed = review.confirm(&review.preview()).unwrap();

@@ -111,7 +111,12 @@ fn owned(p: &Path, _: &fs::Metadata) -> bool {
 }
 pub(crate) fn stamp(p: &Path) -> std::io::Result<Stamp> {
     let m = p.symlink_metadata()?;
-    require(!platform::link(&m) && (m.is_dir() || m.is_file()) && owned(p, &m))?;
+    require(!platform::link(&m) && (m.is_dir() || m.is_file()))?;
+    if !owned(p, &m) {
+        return Err(std::io::Error::other(
+            "cannot verify current user ownership",
+        ));
+    }
     Ok(Stamp {
         id: identity(p, &m)?,
         dir: m.is_dir(),

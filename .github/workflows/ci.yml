@@ -35,6 +35,17 @@ jobs:
 
       - run: cargo fmt --check
       - run: cargo build --locked
+      - name: Check Windows fixture ownership
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fixture = New-TemporaryFile
+          try {
+            Write-Host "Test user $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+            Write-Host "Temporary file owner $((Get-Acl $fixture.FullName).Owner)"
+          } finally {
+            Remove-Item -LiteralPath $fixture.FullName
+          }
       - run: cargo test --locked --no-default-features --test architecture --test structure
       - name: Run tests
         run: cargo test --locked
