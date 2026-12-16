@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en" data-type="software" data-ground="sand" data-radius="sharp" data-buttons="pill" data-motion>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="page-type" content="software">
+<meta name="site-kind" content="software">
+<title>Download Dust for macOS, Windows and Linux</title>
+<meta name="description" content="Download Dust 0.3.0 and follow the installation steps for the Mac app or the command line on macOS, Windows and Linux.">
+<link rel="canonical" href="https://refactorroom.github.io/dust/download.html">
+<meta property="og:url" content="https://refactorroom.github.io/dust/download.html">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Download Dust for macOS, Windows and Linux">
+<meta property="og:description" content="See how much space your developer tools use and choose what to clean.">
+<meta property="og:image" content="https://refactorroom.github.io/dust/share.jpg">
+<meta name="theme-color" content="#dfdedb">
+<link rel="icon" href="dust.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Host+Grotesk:wght@400..700&family=JetBrains+Mono:wght@400..500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/system.css">
+<link rel="stylesheet" href="assets/ui/cards.css">
+<link rel="stylesheet" href="assets/motion/motion.css">
+<link rel="stylesheet" href="assets/backgrounds/backgrounds.css">
+<link rel="stylesheet" href="assets/layout/layout.css">
+<link rel="stylesheet" href="assets/icons/icon.css">
+<!-- <html lang="en" data-radius="sharp">; keep this <style> after the links: layout.css resets --ly-scale -->
+<style>
+:root {
+  --p-bg: #dfdedb; --p-surface: #d3d2ce; --p-ink: #26251e; --p-muted: #5a5850;
+  --p-accent: #2456d6; --p-accent-ink: #ffffff; --p-action: #2456d6; --p-action-ink: #ffffff;
+  --p-inv-bg: #26251e; --p-inv-surface: #313029; --p-inv-ink: #dfdedb; --p-inv-muted: #9e9d99;
+  --p-inv-accent: #dfdedb; --p-inv-accent-ink: #26251e; --p-inv-action: #dfdedb; --p-inv-action-ink: #26251e;
+  --font-display: "Host Grotesk", system-ui, sans-serif;
+  --font-text: "Host Grotesk", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  --display-weight: 500;
+  --display-tracking: -0.035em;
+  --display-tracking-xl: -0.04em;
+}
+</style>
+<link rel="stylesheet" href="dust.css">
+<script>document.documentElement.classList.add('m-enter','mo-js');setTimeout(()=>document.documentElement.classList.add('m-enter-done'),700);setTimeout(()=>document.documentElement.classList.add('mo-safe'),2500)</script>
+<script src="assets/backgrounds/backgrounds.js"></script>
+</head>
+<body class="downloads">
+<!-- Software, stone-blueprint, Host Grotesk / JetBrains Mono, nav-mega (flat links), collage, sand, silk-folds, dusk, pill, app icon -->
+<header class="nav">
+  <div class="wrap nav__bar">
+    <a class="skip-link" href="#top">Skip to content</a>
+    <a class="nav__logo" href="./"><img loading="lazy" src="dust.png" width="42" height="42" alt="">Dust</a>
+    <nav class="nav__links" aria-label="Main">
+      <div class="nav__item"><a class="nav__link" href="#macos">macOS</a></div>
+      <div class="nav__item"><a class="nav__link" href="#windows">Windows</a></div>
+      <div class="nav__item"><a class="nav__link" href="#linux">Linux</a></div>
+    </nav>
+    <div class="nav__actions"><a class="btn btn--primary" href="https://github.com/refactorroom/dust">View on GitHub</a></div>
+    <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu">
+      <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 5h14M2 13h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+    </button>
+  </div>
+</header>
+<main id="top">
+  <section class="hero hero--collage" data-enter aria-labelledby="hero-h">
+    <div class="wrap"><div class="hero-text grid hero__grid">
+      <div class="hero__text span-5">
+        <h1 id="hero-h">Download Dust</h1>
+        <p class="hero__lead">Scan developer caches with the Mac app or the CLI.</p>
+        <div class="packages">
+          <a href="https://github.com/refactorroom/dust/releases/download/v0.3.0/Dust-0.3.0-macOS-arm64.pkg">Mac app <span>Apple Silicon · PKG</span></a>
+          <a href="https://github.com/refactorroom/dust/releases/download/v0.3.0/Dust-0.3.0-macOS-x86_64.pkg">Mac app <span>Intel · PKG</span></a>
+          <a href="https://github.com/refactorroom/dust/releases/download/v0.3.0/dust-universal-apple-darwin.tar.gz">macOS CLI <span>Universal · tar.gz</span></a>
+          <a href="https://github.com/refactorroom/dust/releases/download/v0.3.0/dust-x86_64-pc-windows-msvc.zip">Windows CLI <span>x64 · ZIP</span></a>
+          <a href="#linux">Linux CLI <span>x64 / ARM64</span></a>
+        </div>
+        <p class="hero__proof"><a class="btn btn--primary" href="#guide">Install Dust</a> <a href="https://github.com/refactorroom/dust/releases/download/v0.3.0/SHA256SUMS.txt">v0.3.0 checksums</a></p>
+      </div>
+      <div class="hero__art span-6 start-7">
+        <div class="silk" data-fx="silk-folds"></div>
+        <img class="ly-piece ly-piece--main" src="app.png" width="780" height="804" alt="Dust showing a 7.84 GB example scan with Xcode DerivedData at the top.">
+        <div class="ly-piece ly-piece--note" data-ly-steps="700" aria-hidden="true">
+          <img loading="lazy" src="dust.png" width="70" height="70" alt="">
+          <div><b>Scan complete</b><div data-step>5 caches · 7.84 GB</div></div>
+        </div>
+      </div>
+    </div></div>
+  </section>
+  <section class="section bg-dusk" id="guide" aria-labelledby="guide-h">
+    <div class="wrap">
+      <h2 id="guide-h">Install Dust 0.3.0</h2>
+      <p class="t-lead">Save your archive in Downloads. The first scan leaves your files in place.</p>
+      <div class="steps" id="macos">
+        <h3>Mac app</h3>
+        <p>On macOS 14 or later, choose <a href="https://github.com/refactorroom/dust/releases/download/v0.3.0/Dust-0.3.0-macOS-arm64.pkg">Apple Silicon</a> or <a href="https://github.com/refactorroom/dust/releases/download/v0.3.0/Dust-0.3.0-macOS-x86_64.pkg">Intel</a> to match About This Mac. Quit Dust, open the package and follow Installer. Launch Dust from Applications. The app bypasses Trash when you confirm deletion. The package is unsigned. If macOS blocks it, <a href="https://github.com/refactorroom/dust/tree/v0.3.0#build-from-source">build it from source</a>.</p>
+      </div>
+      <div class="steps">
+        <h3>macOS CLI</h3>
+        <div><p>On Intel or Apple Silicon, download the <a href="https://github.com/refactorroom/dust/releases/download/v0.3.0/dust-universal-apple-darwin.tar.gz">universal archive</a> and run these commands in Terminal.</p>
+        <pre class="app-frame" data-visual><code>cd ~/Downloads
+tar -xzf dust-universal-apple-darwin.tar.gz
+install -d ~/.local/bin
+install -m 755 dust ~/.local/bin/dust
+~/.local/bin/dust scan</code></pre></div>
+      </div>
+      <div class="steps" id="windows">
+        <h3>Windows CLI</h3>
+        <div><p>On x64 Windows, download the <a href="https://github.com/refactorroom/dust/releases/download/v0.3.0/dust-x86_64-pc-windows-msvc.zip">Windows ZIP</a>. Open PowerShell in Downloads and run the following commands.</p>
+        <pre class="app-frame"><code>Expand-Archive .\dust-x86_64-pc-windows-msvc.zip "$HOME\Dust"
+&amp; "$HOME\Dust\dust.exe" scan</code></pre></div>
+      </div>
+      <div class="steps" id="linux">
+        <h3>Linux CLI</h3>
+        <p>Download the <a href="https://github.com/refactorroom/dust/releases/download/v0.3.0/dust-x86_64-unknown-linux-gnu.tar.gz">x64 archive</a> or <a href="https://github.com/refactorroom/dust/releases/download/v0.3.0/dust-aarch64-unknown-linux-gnu.tar.gz">ARM64 archive</a>. Extract it, open a terminal in the extracted folder and run <code>./dust scan</code>.</p>
+      </div>
+      <div><a class="btn btn--secondary" href="https://github.com/refactorroom/dust/releases/tag/v0.3.0">View release notes</a></div>
+    </div>
+  </section>
+</main>
+<script type="module" src="assets/system.js"></script>
+<script type="module" src="assets/motion/motion.js"></script>
+<script type="module" src="assets/layout/layout.js"></script>
+</body>
+</html>

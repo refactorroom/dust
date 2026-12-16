@@ -16,6 +16,8 @@ See which developer caches take up the most space on **macOS**, **Linux**, and *
 
 ## Install Dust
 
+[Download Dust and follow the installation guide](https://refactorroom.github.io/dust/download.html) for macOS, Windows or Linux.
+
 ### macOS Desktop App
 
 On macOS 14 or later, download the installer from [GitHub Releases](../../releases). Choose `Dust-0.3.0-macOS-arm64.pkg` for Apple Silicon or `Dust-0.3.0-macOS-x86_64.pkg` for Intel.
@@ -60,13 +62,13 @@ open ./build/Dust.app
 
 Run `make installer` to create a package for your Mac’s architecture and a matching SHA-256 checksum in `build/`.
 
-Dust scans global developer caches when it opens. Hover over a row to see its share of the total. Click **Clean** for one cache or **Clean All** for every cache listed. Review the names and estimated size before choosing **Move to Trash**. Disk space becomes available when you empty Trash.
+Open **Review Cleanup** to check eligible paths and sizes. **Permanently Delete** bypasses Trash. Choose Cancel to leave files in place.
 
 Use **Rescan** (`⌘R`) to refresh the list. The bunny hops when the scan finishes. Turn on Reduce Motion in macOS Accessibility settings to skip the animations.
 
 Click a row with a chevron to see individual sizes and Clean buttons. Go separates modules, build and test results, and fuzz data. Cargo, npm, and Xcode DerivedData also have separate cleanup options. The main row’s Clean button still cleans the whole group.
 
-The desktop app uses Trash for every cleanup. For local project folders, dry runs, and scripts, use the terminal tools below. The previews use sample data.
+For Trash, local project folders, dry runs and scripts, use the terminal tools below. The previews use sample data.
 
 ### Rust CLI and TUI on all platforms
 

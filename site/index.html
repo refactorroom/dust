@@ -6,7 +6,7 @@
 <meta name="page-type" content="software">
 <meta name="site-kind" content="software">
 <title>Dust — Developer cache scanner for Windows, Linux and macOS</title>
-<meta name="description" content="Inspect developer caches on Windows, Linux and macOS with Dust 0.2.0. See unique file sizes without deleting anything.">
+<meta name="description" content="Inspect developer caches on Windows, Linux and macOS with Dust 0.3.0. See unique file sizes without deleting anything.">
 <link rel="canonical" href="https://refactorroom.github.io/dust/">
 <meta property="og:url" content="https://refactorroom.github.io/dust/">
 <meta property="og:type" content="website">
@@ -52,7 +52,7 @@
     <nav class="nav__links" aria-label="Main">
       <div class="nav__item"><a class="nav__link" href="#cleanup">Desktop cleanup</a></div>
       <div class="nav__item"><a class="nav__link" href="#terminal">Terminal</a></div>
-      <div class="nav__item"><a class="nav__link" href="#install">Install Dust</a></div>
+      <div class="nav__item"><a class="nav__link" href="download.html">Download Dust</a></div>
     </nav>
     <div class="nav__actions"><a class="btn btn--primary" href="https://github.com/refactorroom/dust">View on GitHub</a></div>
     <button class="nav__toggle" type="button" aria-expanded="false" aria-label="Menu">
@@ -70,7 +70,7 @@
           <a class="btn btn--primary" href="#install">Install Dust</a>
           <a class="btn btn--secondary" href="#terminal">See scan commands</a>
         </div>
-        <p class="hero__proof">v0.2.0 · macOS, Linux and Windows · Prebuilt downloads</p>
+        <p class="hero__proof">v0.3.0 · macOS, Linux and Windows · Prebuilt downloads</p>
       </div>
       <div class="hero__art span-6 start-7">
         <div class="silk" data-fx="silk-folds"></div>
@@ -85,15 +85,15 @@
   <section class="section statement section--surface" id="cleanup" data-moment="word-highlight" aria-labelledby="cleanup-h">
     <div class="wrap">
       <h2 id="cleanup-h">Desktop cleanup on macOS</h2>
-      <p class="mo-wh__text">Choose Clean for one cache or Clean All for the whole list. Dust shows the names and total size before you move anything to <strong>Trash</strong>.</p>
-      <p class="t-lead">Press ⌘R to scan again. Empty Trash to reclaim the space. <a href="https://github.com/refactorroom/dust/releases/tag/v0.1.0">Download the v0.1.0 app for Apple Silicon</a> (macOS 14 or later).</p>
+      <p class="mo-wh__text">Open Review Cleanup to check paths and sizes. The Mac app <strong>permanently deletes</strong> the items you confirm.</p>
+      <p class="t-lead">For moves to Trash, use the terminal. <a href="download.html#macos">Install the Mac app</a> (macOS 14 or later).</p>
     </div>
   </section>
   <section class="section bg-dusk" id="terminal" aria-labelledby="terminal-h">
     <div class="wrap">
       <div class="section-head">
         <h2 id="terminal-h">Scan without deleting files</h2>
-        <p>Dust 0.2.0 adds read-only scans for Bun, pip, uv, gopls, golangci-lint and Playwright. Run <code>dust scan</code> to inspect global caches. Project scans require a folder you choose.</p>
+        <p>Run <code>dust scan</code> to inspect global caches. Project scans require a folder you choose.</p>
       </div>
       <div class="app-frame frame" data-visual>
         <div class="bar"><span aria-hidden="true">● ● ●</span> Terminal</div>
@@ -118,9 +118,9 @@
   <div class="wrap">
     <div class="closing__cta close--word">
       <div class="section-head--split">
-        <div><h2 id="close-h">Install Dust 0.2.0</h2>
-          <p class="t-lead">Download the macOS desktop app or prebuilt CLI &amp; TUI binaries for macOS, Linux, and Windows from GitHub Releases.</p></div>
-        <a class="btn btn--primary" href="https://github.com/refactorroom/dust#install-dust">Installation guide</a>
+        <div><h2 id="close-h">Install Dust 0.3.0</h2>
+          <p class="t-lead">Get the Mac app or run Dust in a terminal on macOS, Windows or Linux. See <a href="download.html#macos">macOS instructions</a> or <a href="download.html#windows">Windows instructions</a>.</p></div>
+        <a class="btn btn--primary" href="download.html">Download Dust</a>
       </div>
       <p class="close__word" aria-hidden="true">Dust<img loading="lazy" src="dust.png" alt="" width="200" height="200"></p>
     </div>
@@ -128,8 +128,8 @@
       <div class="grid">
         <div class="span-4"><a class="nav__logo" href="#top"><img loading="lazy" src="dust.png" alt="" width="42" height="42">Dust</a></div>
         <div class="span-2 footer__col"><h3>App</h3><ul><li><a href="#cleanup">Desktop cleanup</a></li><li><a href="#terminal">Terminal</a></li></ul></div>
-        <div class="span-2 footer__col"><h3>Release</h3><ul><li><a href="https://github.com/refactorroom/dust/blob/main/docs/releases/0.2.0.md">0.2.0 notes</a></li><li><a href="https://github.com/refactorroom/dust/releases/download/v0.1.0/SHA256SUMS.txt">0.1.0 checksum</a></li></ul></div>
-        <div class="span-2 footer__col"><h3>Guides</h3><ul><li><a href="https://github.com/refactorroom/dust/blob/main/README.md#install-dust">Installation guide</a></li><li><a href="https://github.com/refactorroom/dust#command-line">CLI options</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Release</h3><ul><li><a href="https://github.com/refactorroom/dust/blob/v0.3.0/docs/releases/0.3.0.md">0.3.0 notes</a></li><li><a href="https://github.com/refactorroom/dust/releases/download/v0.3.0/SHA256SUMS.txt">0.3.0 checksums</a></li></ul></div>
+        <div class="span-2 footer__col"><h3>Guides</h3><ul><li><a href="download.html#guide">Installation guide</a></li><li><a href="https://github.com/refactorroom/dust#command-line">CLI options</a></li></ul></div>
         <div class="span-2 footer__col"><h3>Project</h3><ul><li><a href="https://github.com/refactorroom/dust">GitHub</a></li><li><a href="https://github.com/refactorroom/dust/issues">Issues</a></li></ul></div>
       </div>
       <div class="footer__legal"><span>© 2026 Akkarapon Phikulsri</span><a href="https://github.com/refactorroom/dust/blob/main/LICENSE">MIT License</a></div>

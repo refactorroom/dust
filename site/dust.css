@@ -64,3 +64,27 @@ html[data-buttons="pill"] .btn--secondary { border-color:#77766e }
 
 #install code { overflow-wrap:anywhere; font-size:0.84em }
 #cleanup .t-lead a { text-decoration:underline }
+
+:is(#install, #guide) p a, .downloads .hero__proof a:not(.btn) { text-decoration:underline; text-underline-offset:3px }
+.packages { width:100%; border-top:1px solid var(--muted) }
+.packages a { display:flex; align-items:center; gap:10px; min-height:clamp(46px,6vh,68px); border-bottom:1px solid var(--muted); font-size:clamp(17px,1.5vw,24px); font-weight:500 }
+.packages span { margin-left:auto; font-size:clamp(14px,1.1vw,18px); color:var(--muted) }
+.packages a::after { content:'↓'; color:var(--action); transition:transform .2s }
+.packages a:hover::after { transform:translateY(3px) }
+.packages a:hover { color:var(--action) }
+#guide { height:auto; min-height:100svh; --g-edge:44px }
+#guide .wrap { display:grid; gap:14px }
+.steps { display:grid; grid-template-columns:calc(25% - .75 * var(--gutter)) minmax(0,1fr); gap:var(--gutter); border-top:1px solid var(--muted); padding-top:14px; scroll-margin-top:100px; font-size:clamp(16px,1.3vw,21px); line-height:1.5 }
+.steps h3 { font-size:1.4em }
+.steps pre { padding:16px 22px; margin:12px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:.87em; color:#a5d7ff }
+@media(max-width:639px){
+ .steps { grid-template-columns:100%; gap:8px }
+ .downloads .hero__text > * + * { margin-top:14px }
+ .packages a { gap:6px }
+}
+.downloads .hero__proof { display:flex; align-items:center; gap:18px; flex-wrap:wrap }
+.downloads .hero__proof a { display:inline-flex; align-items:center; min-height:44px }
+@media(max-width:639px){
+ .downloads .hero__proof .btn { width:auto; padding-inline:16px }
+ .downloads .hero__proof { gap:12px; font-size:14px }
+}
