@@ -298,51 +298,61 @@ struct ProjectCleanResult: Decodable, Sendable {
     let status: CleanOutcome
 }
 
-private struct ProjectConfirmResponse: Decodable {
+private struct ProjectConfirmResponse: Decodable, Sendable {
     let results: [ProjectCleanResult]
 }
 
-private struct ProjectScanPayload: Encodable {
+private struct ProjectScanPayload: Encodable, Sendable {
     let scan: ScanArgs
-    struct ScanArgs: Encodable {
+    struct ScanArgs: Encodable, Sendable {
         let roots: [String]
         let aggressive: Bool
         let older_than_days: Int?
     }
 }
 
-private struct ProjectPinPayload: Encodable {
+private struct ProjectPinPayload: Encodable, Sendable {
     let pin: String
     let pinned: Bool
 }
 
-private struct ProjectPreviewPayload: Encodable {
+private struct ProjectPreviewPayload: Encodable, Sendable {
     let preview: PreviewArgs
-    struct PreviewArgs: Encodable {
+    struct PreviewArgs: Encodable, Sendable {
         let ids: [String]
         let mode: String
     }
 }
 
-actor ProjectCleaner {
-    private var process: Process?
-    private var input: FileHandle?
-    private var output: FileHandle?
+private final class ProjectProcessSession: @unchecked Sendable {
+    private let process: Process
+    private let input: FileHandle
+    private let output: FileHandle
+    private let writeLock = NSLock()
+    private var isClosed = false
 
-    private func ensureRunning() throws {
-        if process?.isRunning == true, input != nil, output != nil {
-            return
-        }
-        try input?.close()
-        if process?.isRunning == true { process?.terminate() }
+    init() throws {
         let (task, writeHandle, readHandle) = try makeDustProcess(arguments: ["--desktop-projects"])
-        process = task
-        input = writeHandle
-        output = readHandle
+        self.process = task
+        self.input = writeHandle
+        self.output = readHandle
     }
 
-    private func receive<T: Decodable>() throws -> T {
-        guard let output else { throw CocoaError(.fileReadUnknown) }
+    var isRunning: Bool {
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        return !isClosed && process.isRunning
+    }
+
+    func send<T: Encodable>(_ value: T) throws {
+        let encoded = try JSONEncoder().encode(value) + Data([10])
+        writeLock.lock()
+        defer { writeLock.unlock() }
+        guard !isClosed, process.isRunning else { throw CocoaError(.fileWriteUnknown) }
+        try input.write(contentsOf: encoded)
+    }
+
+    func receive<T: Decodable>(_ type: T.Type) throws -> T {
         var data = Data()
         while data.last != 10 {
             let chunk = output.availableData
@@ -352,47 +362,112 @@ actor ProjectCleaner {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    private func send<T: Encodable>(_ value: T) throws {
-        guard let input, process?.isRunning == true else { throw CocoaError(.fileWriteUnknown) }
-        try input.write(contentsOf: JSONEncoder().encode(value) + Data([10]))
+    func close() {
+        writeLock.lock()
+        if !isClosed {
+            isClosed = true
+            try? input.close()
+            if process.isRunning { process.terminate() }
+        }
+        writeLock.unlock()
+    }
+}
+
+actor ProjectCleaner {
+    private var session: ProjectProcessSession?
+    private var isBusy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    private func ensureRunning() throws -> ProjectProcessSession {
+        if let session, session.isRunning {
+            return session
+        }
+        session?.close()
+        let fresh = try ProjectProcessSession()
+        session = fresh
+        return fresh
     }
 
-    func scan(roots: [String], aggressive: Bool, olderThanDays: Int?) throws -> ProjectScanResponse {
-        try ensureRunning()
-        try send(ProjectScanPayload(scan: .init(roots: roots, aggressive: aggressive, older_than_days: olderThanDays)))
-        let response: ProjectScanResponse = try receive()
-        guard response.version == 2 else { throw CocoaError(.fileReadCorruptFile) }
-        return response
+    private func withSerialIO<T: Sendable>(
+        _ operation: @Sendable @escaping (ProjectProcessSession) throws -> T
+    ) async throws -> T {
+        while isBusy {
+            await withCheckedContinuation { cont in
+                waiters.append(cont)
+            }
+        }
+        isBusy = true
+        defer {
+            isBusy = false
+            if !waiters.isEmpty {
+                waiters.removeFirst().resume()
+            }
+        }
+        let active = try ensureRunning()
+        do {
+            return try await withCheckedThrowingContinuation { cont in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        cont.resume(returning: try operation(active))
+                    } catch {
+                        cont.resume(throwing: error)
+                    }
+                }
+            }
+        } catch {
+            active.close()
+            if session === active {
+                session = nil
+            }
+            throw error
+        }
+    }
+
+    func scan(roots: [String], aggressive: Bool, olderThanDays: Int?) async throws -> ProjectScanResponse {
+        let payload = ProjectScanPayload(
+            scan: .init(roots: roots, aggressive: aggressive, older_than_days: olderThanDays)
+        )
+        return try await withSerialIO { session in
+            try session.send(payload)
+            let response = try session.receive(ProjectScanResponse.self)
+            guard response.version == 2 else { throw CocoaError(.fileReadCorruptFile) }
+            return response
+        }
     }
 
     func cancelScan() {
-        try? send(["cancel": true])
+        try? session?.send(["cancel": true])
     }
 
-    func setPin(path: String, pinned: Bool) throws {
-        try ensureRunning()
-        try send(ProjectPinPayload(pin: path, pinned: pinned))
-        let response: PinResponse = try receive()
-        guard response.ok else { throw CocoaError(.fileWriteUnknown) }
+    func setPin(path: String, pinned: Bool) async throws {
+        let payload = ProjectPinPayload(pin: path, pinned: pinned)
+        try await withSerialIO { session in
+            try session.send(payload)
+            let response = try session.receive(PinResponse.self)
+            guard response.ok else { throw CocoaError(.fileWriteUnknown) }
+        }
     }
 
-    func preview(ids: [String]) throws -> Review {
-        try ensureRunning()
-        try send(ProjectPreviewPayload(preview: .init(ids: ids, mode: "trash")))
-        let result: Review = try receive()
-        guard result.mode == "trash" else { throw CocoaError(.fileReadCorruptFile) }
-        return result
+    func preview(ids: [String]) async throws -> Review {
+        let payload = ProjectPreviewPayload(preview: .init(ids: ids, mode: "trash"))
+        return try await withSerialIO { session in
+            try session.send(payload)
+            let result = try session.receive(Review.self)
+            guard result.mode == "trash" else { throw CocoaError(.fileReadCorruptFile) }
+            return result
+        }
     }
 
-    func confirm(_ review: Review) throws -> [ProjectCleanResult] {
-        try ensureRunning()
-        try send(["confirm": review.token])
-        let response: ProjectConfirmResponse = try receive()
-        return response.results
+    func confirm(_ review: Review) async throws -> [ProjectCleanResult] {
+        let token = review.token
+        return try await withSerialIO { session in
+            try session.send(["confirm": token])
+            let response = try session.receive(ProjectConfirmResponse.self)
+            return response.results
+        }
     }
 
     deinit {
-        try? input?.close()
-        if process?.isRunning == true { process?.terminate() }
+        session?.close()
     }
 }

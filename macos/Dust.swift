@@ -171,6 +171,7 @@ struct Dashboard: View {
                     .opacity(tab == .global ? 1 : 0)
                     .allowsHitTesting(tab == .global)
                     .accessibilityHidden(tab != .global)
+                    .disabled(tab != .global)
 
                 ProjectsView(
                     mascot: Self.mascot,
@@ -182,6 +183,7 @@ struct Dashboard: View {
                 .opacity(tab == .projects ? 1 : 0)
                 .allowsHitTesting(tab == .projects)
                 .accessibilityHidden(tab != .projects)
+                .disabled(tab != .projects)
             }
         }
         .padding(.horizontal, 28).frame(minWidth: 550, minHeight: 450)

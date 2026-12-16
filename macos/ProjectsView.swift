@@ -41,6 +41,7 @@ struct ProjectsView: View {
     @LocalState private var lastReviewedRowID: String?
     @FocusState private var focusedRowID: String?
     @LocalState private var pending: Review?
+    @LocalState private var skipDismissFocusRestore = false
     @LocalState private var reviewedRows: [Cache] = []
     @LocalState private var failure: FailureReport?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -132,12 +133,17 @@ struct ProjectsView: View {
         .onChange(of: olderThanDays) { _, _ in
             if !roots.isEmpty { Task { await scan() } }
         }
-        .sheet(item: $pending, onDismiss: restoreFocus) { review in
+        .sheet(item: $pending, onDismiss: {
+            if !skipDismissFocusRestore {
+                restoreFocus()
+            }
+        }) { review in
             ReviewSheet(
                 review: review,
                 rows: reviewedRows,
                 onCancel: { pending = nil },
                 onConfirm: {
+                    skipDismissFocusRestore = true
                     pending = nil
                     Task { await confirmTrash(review) }
                 }
@@ -303,16 +309,30 @@ struct ProjectsView: View {
     // MARK: - List
 
     private var projectList: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(filteredProjects) { project in
-                    projectRow(project)
-                    Divider().padding(.leading, 14)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(filteredProjects) { project in
+                        projectRow(project)
+                        Divider().padding(.leading, 14)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onChange(of: selectedRowID) { _, newID in
+                guard let newID else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
+                    proxy.scrollTo(newID)
                 }
             }
-            .frame(maxWidth: .infinity)
+            .onChange(of: focusedRowID) { _, newID in
+                guard let newID else { return }
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.15)) {
+                    proxy.scrollTo(newID)
+                }
+            }
         }
-        .scrollBounceBehavior(.basedOnSize)
         .onKeyPress(.upArrow) {
             moveSelection(delta: -1)
             return .handled
@@ -344,9 +364,7 @@ struct ProjectsView: View {
     private func projectRow(_ project: ProjectEntry) -> some View {
         let isExpanded = expanded.contains(project.id)
         let isSelected = selectedRowID == project.id || focusedRowID == project.id
-        let cleanable = project.bulkEligibleArtifacts.isEmpty
-            ? project.anyEligibleArtifacts
-            : project.bulkEligibleArtifacts
+        let cleanable = project.bulkEligibleArtifacts
 
         return VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -441,8 +459,15 @@ struct ProjectsView: View {
                 }
                 .controlSize(.small)
                 .disabled(busy || cleanable.isEmpty)
-                .help(project.pinned ? "Unpin project before cleaning" : "Move project artifacts to Trash")
+                .help(
+                    project.pinned
+                        ? "Unpin project before cleaning"
+                        : (cleanable.isEmpty && !project.anyEligibleArtifacts.isEmpty
+                            ? "Expand project to review Expensive artifacts individually"
+                            : "Move project artifacts to Trash")
+                )
             }
+            .id(project.id)
             .padding(.horizontal, 8)
             .padding(.vertical, 10)
             .background(
@@ -536,6 +561,7 @@ struct ProjectsView: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(isSelected ? ocean.opacity(0.08) : ink.opacity(0.035))
         )
+        .id(rowID)
     }
 
     private var footerBar: some View {
@@ -599,10 +625,22 @@ struct ProjectsView: View {
         }
     }
 
-    private func restoreFocus() {
-        let target = lastReviewedRowID ?? selectedRowID
+    private func restoreFocus(targetID: String? = nil, previousIndex: Int? = nil) {
+        let surviving = visibleRowIDs
+        let candidate = targetID ?? lastReviewedRowID ?? selectedRowID
+        let restored: String?
+        if surviving.isEmpty {
+            restored = nil
+        } else if let candidate, surviving.contains(candidate) {
+            restored = candidate
+        } else if let previousIndex {
+            restored = surviving[min(previousIndex, surviving.count - 1)]
+        } else {
+            restored = surviving.first
+        }
+        selectedRowID = restored
         DispatchQueue.main.async {
-            focusedRowID = target
+            focusedRowID = restored
         }
     }
 
@@ -688,7 +726,14 @@ struct ProjectsView: View {
     @MainActor
     private func confirmTrash(_ review: Review) async {
         busy = true
-        defer { busy = false }
+        let previousVisible = visibleRowIDs
+        let targetID = lastReviewedRowID ?? selectedRowID
+        let previousIndex = targetID.flatMap { previousVisible.firstIndex(of: $0) }
+        defer {
+            busy = false
+            skipDismissFocusRestore = false
+            restoreFocus(targetID: targetID, previousIndex: previousIndex)
+        }
         status = "Moving reviewed items to Trash…"
         do {
             let results = try await cleaner.confirm(review)
