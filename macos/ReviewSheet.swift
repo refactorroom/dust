@@ -87,6 +87,9 @@ struct ReviewSheet: View {
     @LocalState private var hoveredGroup: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var isTrash: Bool { review.mode == "trash" }
+    private var accentColor: Color { isTrash ? ocean : crimson }
+    private var bannerTextColor: Color { isTrash ? ocean : crimsonInk }
     private var groups: [ReviewGroup] { ReviewGroup.build(from: rows) }
     private var itemWord: String { review.count == 1 ? "item" : "items" }
     private var allExpanded: Bool { !groups.isEmpty && groups.allSatisfy { expanded.contains($0.id) } }
@@ -113,27 +116,29 @@ struct ReviewSheet: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: [crimson.opacity(0.14), crimson.opacity(0.06)],
+                                colors: [accentColor.opacity(0.14), accentColor.opacity(0.06)],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(crimson.opacity(0.22), lineWidth: 1)
+                                .strokeBorder(accentColor.opacity(0.22), lineWidth: 1)
                         )
-                    Image(systemName: "trash.slash.fill")
+                    Image(systemName: isTrash ? "trash" : "trash.slash.fill")
                         .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(crimson)
+                        .foregroundStyle(accentColor)
                 }
                 .frame(width: 44, height: 44)
                 .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Permanently delete \(review.count) \(itemWord)?")
+                    Text(isTrash
+                         ? "Move \(review.count) \(itemWord) to Trash?"
+                         : "Permanently delete \(review.count) \(itemWord)?")
                         .font(.system(size: 17, weight: .bold, design: .rounded))
                         .foregroundStyle(ink)
-                    Text(size(review.bytes) + " will be freed immediately")
+                    Text(size(review.bytes) + (isTrash ? " will be moved to Trash" : " will be freed immediately"))
                         .font(.system(size: 13.5, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(muted)
@@ -142,20 +147,22 @@ struct ReviewSheet: View {
             }
 
             HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
+                Image(systemName: isTrash ? "info.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(crimson)
-                Text("This cannot be undone. Files bypass Trash and are removed immediately.")
+                    .foregroundStyle(accentColor)
+                Text(isTrash
+                     ? "Items can be restored from Trash."
+                     : "This cannot be undone. Files bypass Trash and are removed immediately.")
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(crimsonInk)
+                    .foregroundStyle(bannerTextColor)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 8)
-            .background(crimson.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .background(accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(crimson.opacity(0.18), lineWidth: 1)
+                    .strokeBorder(accentColor.opacity(0.18), lineWidth: 1)
             )
 
             if groups.count > 1 && review.bytes > 0 {
@@ -497,14 +504,25 @@ struct ReviewSheet: View {
             Button("Cancel", role: .cancel, action: onCancel)
                 .keyboardShortcut(.cancelAction)
                 .controlSize(.large)
-            Button(role: .destructive, action: onConfirm) {
-                Label("Permanently Delete", systemImage: "trash.fill")
-                    .fontWeight(.semibold)
-                    .padding(.horizontal, 4)
+            if isTrash {
+                Button(action: onConfirm) {
+                    Label("Move to Trash", systemImage: "trash")
+                        .fontWeight(.semibold)
+                        .padding(.horizontal, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(ocean)
+                .controlSize(.large)
+            } else {
+                Button(role: .destructive, action: onConfirm) {
+                    Label("Permanently Delete", systemImage: "trash.fill")
+                        .fontWeight(.semibold)
+                        .padding(.horizontal, 4)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(crimson)
+                .controlSize(.large)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(crimson)
-            .controlSize(.large)
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 14)

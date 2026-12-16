@@ -134,3 +134,184 @@ fn session(cli: &Cli) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[derive(serde::Deserialize)]
+struct ScanPayload {
+    roots: Vec<std::path::PathBuf>,
+    #[serde(default)]
+    aggressive: bool,
+    #[serde(default)]
+    older_than_days: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+struct PreviewPayload {
+    ids: Vec<String>,
+    mode: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ProjectRequest {
+    Scan {
+        scan: ScanPayload,
+    },
+    Cancel {
+        cancel: bool,
+    },
+    Pin {
+        pin: std::path::PathBuf,
+        pinned: bool,
+    },
+    Preview {
+        preview: PreviewPayload,
+    },
+    Confirm {
+        confirm: String,
+    },
+}
+
+pub(crate) fn run_projects(cli: &Cli) -> anyhow::Result<()> {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    };
+    use std::time::SystemTime;
+
+    let session = std::collections::hash_map::RandomState::new().hash_one(std::process::id());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_reader = Arc::clone(&cancel);
+    let (tx, rx) = mpsc::channel::<anyhow::Result<ProjectRequest>>();
+
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            let parsed = match line {
+                Ok(raw) => {
+                    serde_json::from_str::<ProjectRequest>(&raw).map_err(anyhow::Error::from)
+                }
+                Err(err) => Err(anyhow::Error::from(err)),
+            };
+            match parsed {
+                Ok(ProjectRequest::Cancel { cancel: true }) => {
+                    cancel_reader.store(true, Ordering::Relaxed);
+                }
+                Ok(ProjectRequest::Cancel { cancel: false }) => {}
+                other => {
+                    if tx.send(other).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let mut last_scan: Option<(dust::ProjectExplorerReport, dust::ProjectScanOptions)> = None;
+    let mut pending: Option<(String, dust::CleanupPlan, dust::Preview)> = None;
+    let mut seq = 0usize;
+
+    for msg in rx {
+        match msg? {
+            ProjectRequest::Scan { scan } => {
+                pending = None;
+                cancel.store(false, Ordering::Relaxed);
+                let config = cli.load_config()?;
+                let options = dust::ProjectScanOptions {
+                    roots: scan.roots,
+                    aggressive: scan.aggressive,
+                    older_than_days: scan.older_than_days,
+                    pins: config.pins,
+                    excludes: config.exclude,
+                    now: SystemTime::now(),
+                };
+                match dust::explore_projects(&options, &cancel) {
+                    Ok(report) => {
+                        send(json!({
+                            "version": 2,
+                            "projects": report.projects,
+                            "warnings": report.warnings,
+                            "cancelled": report.cancelled,
+                        }))?;
+                        last_scan = Some((report, options));
+                    }
+                    Err(err) => {
+                        send(json!({
+                            "version": 2,
+                            "projects": [],
+                            "warnings": [err],
+                            "cancelled": false,
+                        }))?;
+                        last_scan = None;
+                    }
+                }
+            }
+            ProjectRequest::Cancel { .. } => {}
+            ProjectRequest::Pin { pin, pinned } => {
+                let mut config = cli.load_config()?;
+                let config_path = cli
+                    .config_path()
+                    .ok_or_else(|| anyhow::anyhow!("No config path available"))?;
+                if pinned {
+                    dust::pin_path(&mut config, pin);
+                } else {
+                    dust::unpin_path(&mut config, &pin);
+                }
+                dust::save_config_to(&config_path, &config)?;
+                send(json!({"ok": true}))?;
+            }
+            ProjectRequest::Preview { preview } => {
+                anyhow::ensure!(
+                    preview.mode == "trash",
+                    "Project Explorer desktop cleanup only supports trash mode"
+                );
+                let (report, options) = last_scan
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("Scan before previewing"))?;
+                let known_ids: HashSet<&str> = report
+                    .projects
+                    .iter()
+                    .flat_map(|p| p.artifacts.iter().map(|a| a.id.as_str()))
+                    .collect();
+                let selected: HashSet<&str> = preview.ids.iter().map(String::as_str).collect();
+                anyhow::ensure!(
+                    !selected.is_empty()
+                        && selected.len() == preview.ids.len()
+                        && selected.iter().all(|id| known_ids.contains(id)),
+                    "Unknown or duplicate artifact"
+                );
+                let plan = dust::plan_from_project_artifacts(report, &preview.ids, options);
+                let mut review = plan.review(DeleteMode::Trash);
+                let single = preview.ids.len() == 1;
+                for i in 0..review.items().len() {
+                    if review.items()[i].selectable() {
+                        review.select(i, true, single).map_err(anyhow::Error::msg)?;
+                    }
+                }
+                let summary = review.preview();
+                seq += 1;
+                let token = format!("{session:x}.{seq}");
+                send(json!({
+                    "token": token,
+                    "mode": "trash",
+                    "count": summary.count(),
+                    "bytes": summary.bytes(),
+                }))?;
+                pending = Some((token, review, summary));
+            }
+            ProjectRequest::Confirm { confirm } => {
+                let (expected, mut review, summary) = pending
+                    .take()
+                    .ok_or_else(|| anyhow::anyhow!("Missing review"))?;
+                anyhow::ensure!(confirm == expected, "Stale review");
+                let config = cli.load_config()?;
+                let cancel_exec = AtomicBool::new(false);
+                let results = review
+                    .confirm(&summary)
+                    .map_err(anyhow::Error::msg)?
+                    .execute_with_pins(&cancel_exec, &config.pins);
+                dust::record_cleanup_history(DeleteMode::Trash, &results);
+                send(json!({"results": results}))?;
+            }
+        }
+    }
+    Ok(())
+}

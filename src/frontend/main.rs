@@ -45,6 +45,12 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     if cli.macos && !cfg!(target_os = "macos") {
         anyhow::bail!("--macos is unsupported on this host");
     }
+    if cli.desktop_projects {
+        #[cfg(not(target_os = "macos"))]
+        anyhow::bail!("--desktop-projects is unsupported on this host");
+        #[cfg(target_os = "macos")]
+        return desktop::run_projects(&cli);
+    }
     if cli.desktop {
         #[cfg(not(target_os = "macos"))]
         anyhow::bail!("--desktop is unsupported on this host");

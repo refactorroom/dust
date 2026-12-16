@@ -52,6 +52,30 @@ func size(_ bytes: Int64) -> String {
     ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
 }
 
+private func makeDustProcess(arguments: [String]) throws -> (Process, FileHandle, FileHandle) {
+    guard let executable = Bundle.main.executableURL else { throw CocoaError(.fileNoSuchFile) }
+    let task = Process()
+    task.executableURL = executable.deletingLastPathComponent().appendingPathComponent("dust-cli")
+    task.arguments = arguments
+    var env = ProcessInfo.processInfo.environment
+    // Finder launches do not inherit the interactive shell's PATH.
+    let home = env["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
+    let versions = home + "/.nvm/versions/node"
+    let nodes = (try? FileManager.default.contentsOfDirectory(atPath: versions)) ?? []
+    let paths = [env["PATH"] ?? "/usr/bin:/bin", "/opt/homebrew/bin", "/usr/local/bin",
+                 "/usr/local/go/bin", home + "/Library/pnpm", home + "/Library/pnpm/bin"]
+    env["PATH"] = (paths + nodes.sorted { $0.localizedStandardCompare($1) == .orderedDescending }
+        .map { versions + "/" + $0 + "/bin" }).joined(separator: ":")
+    task.environment = env
+    task.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
+    let pipe = Pipe()
+    task.standardOutput = pipe
+    let commands = Pipe()
+    task.standardInput = commands
+    try task.run()
+    return (task, commands.fileHandleForWriting, pipe.fileHandleForReading)
+}
+
 // Keep process I/O off the UI thread, including pipe reads for large error reports.
 actor Cleaner {
     private var process: Process?
@@ -91,31 +115,274 @@ actor Cleaner {
         }
         try input?.close()
         if process?.isRunning == true { process?.terminate() }
-        guard let executable = Bundle.main.executableURL else { throw CocoaError(.fileNoSuchFile) }
-        let task = Process()
-        task.executableURL = executable.deletingLastPathComponent().appendingPathComponent("dust-cli")
-        task.arguments = ["--desktop", "--permanent", "--yes"]
-        var env = ProcessInfo.processInfo.environment
-        // Finder launches do not inherit the interactive shell's PATH.
-        let home = env["HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path
-        let versions = home + "/.nvm/versions/node"
-        let nodes = (try? FileManager.default.contentsOfDirectory(atPath: versions)) ?? []
-        let paths = [env["PATH"] ?? "/usr/bin:/bin", "/opt/homebrew/bin", "/usr/local/bin",
-                     "/usr/local/go/bin", home + "/Library/pnpm", home + "/Library/pnpm/bin"]
-        env["PATH"] = (paths + nodes.sorted { $0.localizedStandardCompare($1) == .orderedDescending }
-            .map { versions + "/" + $0 + "/bin" }).joined(separator: ":")
-        task.environment = env
-        task.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-        let pipe = Pipe()
-        task.standardOutput = pipe
-        let commands = Pipe()
-        task.standardInput = commands
-        try task.run()
+        let (task, writeHandle, readHandle) = try makeDustProcess(arguments: ["--desktop", "--permanent", "--yes"])
         process = task
-        input = commands.fileHandleForWriting
-        output = pipe.fileHandleForReading
+        input = writeHandle
+        output = readHandle
         let response: Response = try receive()
         guard response.version == 1 else { throw CocoaError(.fileReadCorruptFile) }
         return response.rows
+    }
+}
+
+// MARK: - Project Explorer Models & Protocol
+
+struct WorkspaceOwnership: Decodable, Sendable, Hashable {
+    let workspace_root: String
+    let members: [String]
+    let evidence: String
+}
+
+struct ProjectActivity: Decodable, Sendable, Hashable {
+    let status: String
+    let age_days: Int?
+    let reason: String?
+
+    var isKnown: Bool { status == "known" }
+    var badgeText: String {
+        if isKnown, let days = age_days {
+            return days == 0 ? "Active today" : "\(days)d inactive"
+        }
+        return "Activity unknown"
+    }
+    var detailText: String {
+        if isKnown, let days = age_days {
+            return days == 0 ? "Modified today" : "Last activity \(days) day\(days == 1 ? "" : "s") ago"
+        }
+        return reason ?? "Activity could not be determined"
+    }
+}
+
+struct ArtifactEntry: Identifiable, Decodable, Sendable, Hashable {
+    let id: String
+    let path: String
+    let kind: String
+    let bytes: Int64
+    let aggressive: Bool
+    let shared: WorkspaceOwnership?
+    let recovery: String
+    let eligible: Bool
+    let blocked_reason: String?
+    let evidence: String
+
+    var kindLabel: String {
+        switch kind {
+        case "NodeModules": return "node_modules"
+        case "CargoTarget": return "target"
+        case "Next": return ".next"
+        case "Nuxt": return ".nuxt"
+        case "Dist": return "dist"
+        case "Build": return "build"
+        case "PyCache": return "__pycache__"
+        case "PythonVenv": return ".venv"
+        case "Turbo": return ".turbo"
+        case "ParcelCache": return ".parcel-cache"
+        default: return kind
+        }
+    }
+
+    var isIndividualOnly: Bool { recovery == "Expensive" }
+
+    func toReviewCache(projectName: String) -> Cache {
+        let note = blocked_reason ?? (recovery == "Expensive"
+            ? "Unverified or expensive to rebuild; requires individual review."
+            : "Rebuildable project artifact; moves safely to Trash.")
+        let detailEvidence = shared?.evidence ?? evidence
+        return Cache(
+            id: id,
+            name: "\(projectName) / \(kindLabel)",
+            bytes: bytes,
+            error: "",
+            impact: "\(path) — \(detailEvidence) — \(note)",
+            eligible: eligible,
+            individual: isIndividualOnly
+        )
+    }
+}
+
+struct ProjectEntry: Identifiable, Decodable, Sendable, Hashable {
+    var id: String { root }
+    let root: String
+    let name: String
+    let stack: String
+    let manifest: String
+    let activity: ProjectActivity
+    let pinned: Bool
+    let shared_workspace: Bool
+    let artifacts: [ArtifactEntry]
+    let total_bytes: Int64
+
+    var bulkEligibleArtifacts: [ArtifactEntry] {
+        guard !pinned else { return [] }
+        return artifacts.filter { $0.eligible && !$0.isIndividualOnly }
+    }
+
+    var anyEligibleArtifacts: [ArtifactEntry] {
+        guard !pinned else { return [] }
+        return artifacts.filter(\.eligible)
+    }
+}
+
+struct ProjectScanResponse: Decodable, Sendable {
+    let version: Int
+    let projects: [ProjectEntry]
+    let warnings: [String]
+    let cancelled: Bool
+}
+
+private struct PinResponse: Decodable {
+    let ok: Bool
+}
+
+enum CleanOutcome: Decodable, Sendable {
+    case moved(String)
+    case deleted
+    case cancelled
+    case freed
+    case dryRun
+    case skipped(String)
+    case error(String)
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let str = try? single.decode(String.self) {
+            switch str {
+            case "Deleted": self = .deleted
+            case "Cancelled": self = .cancelled
+            case "Freed": self = .freed
+            case "DryRun": self = .dryRun
+            default: self = .error(str)
+            }
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let path = try container.decodeIfPresent(String.self, forKey: .Moved) {
+            self = .moved(path)
+        } else if let reason = try container.decodeIfPresent(String.self, forKey: .Skipped) {
+            self = .skipped(reason)
+        } else if let reason = try container.decodeIfPresent(String.self, forKey: .Error) {
+            self = .error(reason)
+        } else {
+            self = .error("Unknown cleanup status")
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case Moved, Skipped, Error
+    }
+
+    var isMoved: Bool {
+        if case .moved = self { return true }
+        return false
+    }
+
+    var errorText: String? {
+        switch self {
+        case .moved, .deleted, .freed, .dryRun: return nil
+        case .cancelled: return "Cancelled"
+        case .skipped(let reason): return "Skipped: \(reason)"
+        case .error(let reason): return reason
+        }
+    }
+}
+
+struct ProjectCleanResult: Decodable, Sendable {
+    let target: String
+    let category: String
+    let bytes: Int64
+    let status: CleanOutcome
+}
+
+private struct ProjectConfirmResponse: Decodable {
+    let results: [ProjectCleanResult]
+}
+
+private struct ProjectScanPayload: Encodable {
+    let scan: ScanArgs
+    struct ScanArgs: Encodable {
+        let roots: [String]
+        let aggressive: Bool
+        let older_than_days: Int?
+    }
+}
+
+private struct ProjectPinPayload: Encodable {
+    let pin: String
+    let pinned: Bool
+}
+
+private struct ProjectPreviewPayload: Encodable {
+    let preview: PreviewArgs
+    struct PreviewArgs: Encodable {
+        let ids: [String]
+        let mode: String
+    }
+}
+
+actor ProjectCleaner {
+    private var process: Process?
+    private var input: FileHandle?
+    private var output: FileHandle?
+
+    private func ensureRunning() throws {
+        if process?.isRunning == true, input != nil, output != nil {
+            return
+        }
+        try input?.close()
+        if process?.isRunning == true { process?.terminate() }
+        let (task, writeHandle, readHandle) = try makeDustProcess(arguments: ["--desktop-projects"])
+        process = task
+        input = writeHandle
+        output = readHandle
+    }
+
+    private func receive<T: Decodable>() throws -> T {
+        guard let output else { throw CocoaError(.fileReadUnknown) }
+        var data = Data()
+        while data.last != 10 {
+            let chunk = output.availableData
+            guard !chunk.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            data.append(chunk)
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func send<T: Encodable>(_ value: T) throws {
+        guard let input, process?.isRunning == true else { throw CocoaError(.fileWriteUnknown) }
+        try input.write(contentsOf: JSONEncoder().encode(value) + Data([10]))
+    }
+
+    func scan(roots: [String], aggressive: Bool, olderThanDays: Int?) throws -> ProjectScanResponse {
+        try ensureRunning()
+        try send(ProjectScanPayload(scan: .init(roots: roots, aggressive: aggressive, older_than_days: olderThanDays)))
+        let response: ProjectScanResponse = try receive()
+        guard response.version == 2 else { throw CocoaError(.fileReadCorruptFile) }
+        return response
+    }
+
+    func cancelScan() {
+        try? send(["cancel": true])
+    }
+
+    func setPin(path: String, pinned: Bool) throws {
+        try ensureRunning()
+        try send(ProjectPinPayload(pin: path, pinned: pinned))
+        let response: PinResponse = try receive()
+        guard response.ok else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    func preview(ids: [String]) throws -> Review {
+        try ensureRunning()
+        try send(ProjectPreviewPayload(preview: .init(ids: ids, mode: "trash")))
+        let result: Review = try receive()
+        guard result.mode == "trash" else { throw CocoaError(.fileReadCorruptFile) }
+        return result
+    }
+
+    func confirm(_ review: Review) throws -> [ProjectCleanResult] {
+        try ensureRunning()
+        try send(["confirm": review.token])
+        let response: ProjectConfirmResponse = try receive()
+        return response.results
     }
 }

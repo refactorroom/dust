@@ -1014,3 +1014,159 @@ fn projects_subcommands_scan_list_pin_and_clean_respect_policy() {
     );
     assert!(proj_c.join("node_modules/pkg/index.js").exists());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn desktop_projects_session_scans_pins_and_trashes_with_review_token() {
+    use std::io::{BufRead, BufReader};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let workspace = tmp.path().join("workspace");
+    let proj_a = workspace.join("alpha");
+    let proj_b = workspace.join("beta");
+    std::fs::create_dir_all(proj_a.join("target/debug")).unwrap();
+    std::fs::write(proj_a.join("Cargo.toml"), "[package]\nname = \"alpha\"\n").unwrap();
+    std::fs::write(proj_a.join("target/debug/a.rlib"), "abcdef").unwrap();
+    std::fs::create_dir_all(proj_b.join("target/debug")).unwrap();
+    std::fs::write(proj_b.join("Cargo.toml"), "[package]\nname = \"beta\"\n").unwrap();
+    std::fs::write(proj_b.join("target/debug/b.rlib"), "123456").unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let home = std::fs::canonicalize(&home).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", "")
+        .args(["--desktop-projects"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut read = || {
+        let mut s = String::new();
+        reader.read_line(&mut s).unwrap();
+        serde_json::from_str::<serde_json::Value>(&s)
+            .unwrap_or_else(|e| panic!("invalid json `{s}`: {e}"))
+    };
+    let input = child.stdin.as_mut().unwrap();
+
+    // 1. Scan workspace
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({
+            "scan": {
+                "roots": [workspace],
+                "aggressive": false,
+                "older_than_days": null
+            }
+        })
+    )
+    .unwrap();
+    let scan_resp = read();
+    assert_eq!(scan_resp["version"], 2);
+    assert_eq!(scan_resp["cancelled"], false);
+    let projects = scan_resp["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+
+    // 2. Pin beta and rescan -> pinned: true
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({
+            "pin": proj_b,
+            "pinned": true
+        })
+    )
+    .unwrap();
+    let pin_resp = read();
+    assert_eq!(pin_resp["ok"], true);
+
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({
+            "scan": {
+                "roots": [workspace],
+                "aggressive": false,
+                "older_than_days": null
+            }
+        })
+    )
+    .unwrap();
+    let rescan_resp = read();
+    let rescanned = rescan_resp["projects"].as_array().unwrap();
+    let beta = rescanned
+        .iter()
+        .find(|p| p["name"] == "beta")
+        .expect("beta in rescan");
+    assert_eq!(beta["pinned"], true);
+    let alpha = rescanned
+        .iter()
+        .find(|p| p["name"] == "alpha")
+        .expect("alpha in rescan");
+    assert_eq!(alpha["pinned"], false);
+
+    // 3. Preview alpha's artifact with mode: "trash", then confirm with token
+    let alpha_artifact_id = alpha["artifacts"][0]["id"].as_str().unwrap().to_string();
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({
+            "preview": {
+                "ids": [alpha_artifact_id],
+                "mode": "trash"
+            }
+        })
+    )
+    .unwrap();
+    let preview_resp = read();
+    assert_eq!(preview_resp["mode"], "trash");
+    assert_eq!(preview_resp["count"], 1);
+    assert_eq!(preview_resp["bytes"], 6);
+    let token = preview_resp["token"].as_str().unwrap().to_string();
+    assert!(!token.is_empty());
+
+    writeln!(input, "{}", serde_json::json!({"confirm": token})).unwrap();
+    let confirm_resp = read();
+    let results = confirm_resp["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert!(
+        results[0]["status"].get("Moved").is_some(),
+        "expected Moved status, got {:?}",
+        results[0]["status"]
+    );
+    assert!(!proj_a.join("target").exists());
+    assert!(proj_b.join("target/debug/b.rlib").exists());
+
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+
+    // 4. Assert legacy `dust --desktop --permanent --yes` still returns version: 1 global rows only.
+    let cache = home.join(".cargo/registry/cache/index");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("example.crate"), "123456").unwrap();
+
+    let mut legacy = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("PATH", "")
+        .args(["--desktop", "--permanent", "--yes"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut legacy_reader = BufReader::new(legacy.stdout.take().unwrap());
+    let mut line = String::new();
+    legacy_reader.read_line(&mut line).unwrap();
+    let legacy_resp: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(legacy_resp["version"], 1);
+    let legacy_rows = legacy_resp["rows"].as_array().unwrap();
+    assert_eq!(legacy_rows.len(), 1);
+    assert_eq!(legacy_rows[0]["name"], "Rust Cargo Cache / index");
+    drop(legacy.stdin.take());
+    assert!(legacy.wait().unwrap().success());
+}

@@ -25,6 +25,14 @@ pub struct Cli {
     #[arg(long, hide = true)]
     pub desktop: bool,
 
+    /// Private project explorer protocol for the bundled macOS app.
+    #[arg(
+        long,
+        hide = true,
+        conflicts_with_all = ["desktop", "tui", "json", "history", "print_schedule", "init_config"]
+    )]
+    pub desktop_projects: bool,
+
     #[arg(long, hide = true, requires = "desktop")]
     pub cache: Vec<String>,
 
