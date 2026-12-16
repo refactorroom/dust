@@ -13,6 +13,10 @@ use std::{
 };
 
 fn project_tree(dir: &Path, project: Option<&Path>) -> bool {
+    marked_tree(dir, project, None)
+}
+
+fn marked_tree(dir: &Path, project: Option<&Path>, brew_prefix: Option<&Path>) -> bool {
     project.is_some_and(|root| dir.starts_with(root))
         || dir.ancestors().any(|a| {
             a.ends_with("node_modules")
@@ -28,6 +32,7 @@ fn project_tree(dir: &Path, project: Option<&Path>) -> bool {
                     ".yarnrc.yml",
                 ]
                 .iter()
+                .filter(|m| !(Some(a) == brew_prefix && **m == ".git"))
                 .any(|m| a.join(m).symlink_metadata().is_ok())
         })
 }
@@ -57,6 +62,42 @@ fn global_tool(exe: &Path, program: &str, project: Option<&Path>) -> bool {
     })
 }
 
+#[cfg(target_os = "macos")]
+fn brew_go(launcher: &Path, prefix: &Path, cwd: &Path, project: Option<&Path>) -> Option<PathBuf> {
+    let bin = prefix.join("bin");
+    if launcher != bin.join("go") || bin.canonicalize().ok()? != bin {
+        return None;
+    }
+    let link = launcher.read_link().ok()?;
+    let relative = link.strip_prefix("../Cellar/go").ok()?;
+    let version = relative.parent()?.parent()?;
+    if version.components().count() != 1 || relative != version.join("bin/go") {
+        return None;
+    }
+    let formula = prefix.join("Cellar/go").join(version);
+    let intermediate = formula.join("bin/go");
+    let real = formula.join("libexec/bin/go");
+    for path in [launcher, &intermediate, &real] {
+        if crate::platform::validate_root(path).is_err()
+            || path.starts_with(cwd)
+            || marked_tree(path.parent()?, project, Some(prefix))
+            || project.is_some_and(|root| path.starts_with(root))
+        {
+            return None;
+        }
+    }
+    if intermediate.parent()?.canonicalize().ok()? != intermediate.parent()?
+        || intermediate.read_link().ok()? != Path::new("../libexec/bin/go")
+        || real.canonicalize().ok()? != real
+        || launcher.canonicalize().ok()? != real
+        || !real.symlink_metadata().ok()?.is_file()
+        || !crate::platform::is_executable_file(&real)
+    {
+        return None;
+    }
+    Some(real)
+}
+
 fn tool_path(
     program: &str,
     project: Option<&Path>,
@@ -81,26 +122,45 @@ fn tool_path(
         }
         !project_tree(&real, project)
     };
-    let roots: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default())
-        .filter(|p| trusted(p))
-        .collect();
-    let executable = roots
+    let entries: Vec<_> = env::split_paths(&env::var_os("PATH").unwrap_or_default()).collect();
+    let trusted_dirs: Vec<_> = entries.iter().map(|p| trusted(p)).collect();
+    let executable = entries
         .iter()
-        .map(|p| p.join(format!("{program}{}", env::consts::EXE_SUFFIX)))
-        .find(|p| {
-            crate::platform::validate_root(p).is_ok()
-                && crate::platform::is_executable_file(p)
+        .zip(&trusted_dirs)
+        .find_map(|(dir, trusted_dir)| {
+            let p = dir.join(format!("{program}{}", env::consts::EXE_SUFFIX));
+            if *trusted_dir
+                && crate::platform::validate_root(&p).is_ok()
+                && crate::platform::is_executable_file(&p)
                 && p.canonicalize().is_ok_and(|real| {
                     real.parent().is_some_and(trusted)
                         || (!real.starts_with(&cwd)
                             && !project.is_some_and(|r| real.starts_with(r))
                             && global_tool(&real, program, project))
                 })
+            {
+                return Some(p);
+            }
+            #[cfg(target_os = "macos")]
+            if program == "go" {
+                for prefix in [Path::new("/opt/homebrew"), Path::new("/usr/local")] {
+                    if let Some(real) = brew_go(&p, prefix, &cwd, project) {
+                        return Some(real);
+                    }
+                }
+            }
+            None
         })
         .ok_or_else(|| format!("missing trusted {program} executable"))?;
     Ok((
         executable,
-        env::join_paths(roots).map_err(|e| e.to_string())?,
+        env::join_paths(
+            entries
+                .iter()
+                .zip(trusted_dirs)
+                .filter_map(|(dir, trusted)| trusted.then_some(dir)),
+        )
+        .map_err(|e| e.to_string())?,
     ))
 }
 
@@ -251,5 +311,43 @@ mod tests {
         assert!(!global_tool(&exe, "npm", Some(t.path())));
         std::fs::write(t.path().join("package.json"), "{}").unwrap();
         assert!(!global_tool(&exe, "npm", None));
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn brew_go_restricts_formula_links() {
+        use std::{
+            fs,
+            os::unix::fs::{symlink, PermissionsExt},
+        };
+        let t = tempfile::tempdir().unwrap();
+        let base = t.path().canonicalize().unwrap();
+        let prefix = base.join("brew");
+        let cwd = base.join("cwd");
+        let formula = prefix.join("Cellar/go/1.27.4");
+        let real = formula.join("libexec/bin/go");
+        let launcher = prefix.join("bin/go");
+        for dir in [
+            &cwd,
+            &prefix.join(".git"),
+            &prefix.join("bin"),
+            &formula.join("bin"),
+            real.parent().unwrap(),
+        ] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(&real, "").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("../libexec/bin/go", formula.join("bin/go")).unwrap();
+        symlink("../Cellar/go/1.27.4/bin/go", &launcher).unwrap();
+        assert_eq!(brew_go(&launcher, &prefix, &cwd, None), Some(real.clone()));
+        assert_eq!(brew_go(&launcher, &prefix, &cwd, Some(&prefix)), None);
+        assert_eq!(brew_go(&launcher, &prefix, &prefix, None), None);
+        fs::write(formula.join("go.mod"), "").unwrap();
+        assert_eq!(brew_go(&launcher, &prefix, &cwd, None), None);
+        fs::remove_file(formula.join("go.mod")).unwrap();
+        fs::remove_file(&launcher).unwrap();
+        fs::copy(&real, base.join("outside")).unwrap();
+        symlink(base.join("outside"), &launcher).unwrap();
+        assert_eq!(brew_go(&launcher, &prefix, &cwd, None), None);
     }
 }
