@@ -35,20 +35,14 @@ jobs:
 
       - run: cargo fmt --check
       - run: cargo build --locked
-      - name: Check Windows fixture ownership
+      - name: Run Windows tests with user-owned fixtures
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $fixture = New-TemporaryFile
-          try {
-            Write-Host "Test user $([System.Security.Principal.WindowsIdentity]::GetCurrent().Name)"
-            Write-Host "Temporary file owner $((Get-Acl $fixture.FullName).Owner)"
-          } finally {
-            Remove-Item -LiteralPath $fixture.FullName
-          }
-      - run: cargo test --locked --no-default-features --test architecture --test structure
+        run: ./.github/scripts/test-windows.ps1
       - name: Run tests
-        run: cargo test --locked
+        if: runner.os != 'Windows'
+        run: |
+          cargo test --locked --no-default-features --test architecture --test structure
+          cargo test --locked
 
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
