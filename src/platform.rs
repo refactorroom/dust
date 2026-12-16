@@ -80,20 +80,121 @@ pub fn is_blocked_windows_str(path_str: &str) -> bool {
     })
 }
 
+#[cfg(windows)]
+fn dir_is_case_sensitive(dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileCaseSensitiveInfo, GetFileInformationByHandleEx, FILE_CASE_SENSITIVE_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES,
+    };
+
+    const FILE_CS_FLAG_CASE_SENSITIVE_DIR: u32 = 1;
+
+    let Ok(file) = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir)
+    else {
+        return false;
+    };
+    let mut info = FILE_CASE_SENSITIVE_INFO::default();
+    // SAFETY: `file.as_raw_handle()` is a valid open directory handle for the duration of this
+    // call, and `info` is a properly sized `FILE_CASE_SENSITIVE_INFO` buffer.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle() as _,
+            FileCaseSensitiveInfo,
+            (&raw mut info).cast(),
+            std::mem::size_of::<FILE_CASE_SENSITIVE_INFO>() as u32,
+        )
+    };
+    ok != 0 && (info.Flags & FILE_CS_FLAG_CASE_SENSITIVE_DIR != 0)
+}
+
+#[cfg(windows)]
+fn windows_prefixes_equal(a: std::path::Prefix<'_>, b: std::path::Prefix<'_>) -> bool {
+    use std::path::Prefix;
+
+    match (a, b) {
+        (
+            Prefix::Disk(d1) | Prefix::VerbatimDisk(d1),
+            Prefix::Disk(d2) | Prefix::VerbatimDisk(d2),
+        ) => d1.eq_ignore_ascii_case(&d2),
+        (
+            Prefix::UNC(s1, sh1) | Prefix::VerbatimUNC(s1, sh1),
+            Prefix::UNC(s2, sh2) | Prefix::VerbatimUNC(s2, sh2),
+        ) => {
+            s1.as_encoded_bytes()
+                .eq_ignore_ascii_case(s2.as_encoded_bytes())
+                && sh1
+                    .as_encoded_bytes()
+                    .eq_ignore_ascii_case(sh2.as_encoded_bytes())
+        }
+        _ => a
+            .as_os_str()
+            .as_encoded_bytes()
+            .eq_ignore_ascii_case(b.as_os_str().as_encoded_bytes()),
+    }
+}
+
+/// Checks whether `path` starts with `prefix` using OS-native path identity semantics.
+///
+/// On Unix this compares raw `OsStr` byte components without lossy UTF-8 conversion.
+/// On Windows this strips `\\?\` verbatim prefixes and compares ASCII case-insensitively
+/// unless the parent directory is marked case-sensitive.
+#[allow(dead_code)]
+pub(crate) fn path_starts_with_os(path: &Path, prefix: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::path::Component;
+
+        let norm_path = normalize_for_comparison(path);
+        let norm_prefix = normalize_for_comparison(prefix);
+
+        let mut path_comps = norm_path.components();
+        let mut acc = PathBuf::new();
+
+        for p_comp in norm_prefix.components() {
+            let Some(a_comp) = path_comps.next() else {
+                return false;
+            };
+            let matched = match (a_comp, p_comp) {
+                (Component::Prefix(a_pre), Component::Prefix(p_pre)) => {
+                    windows_prefixes_equal(a_pre.kind(), p_pre.kind())
+                }
+                (Component::RootDir, Component::RootDir)
+                | (Component::CurDir, Component::CurDir)
+                | (Component::ParentDir, Component::ParentDir) => true,
+                (Component::Normal(a_seg), Component::Normal(p_seg)) => {
+                    if !acc.as_os_str().is_empty() && dir_is_case_sensitive(&acc) {
+                        a_seg == p_seg
+                    } else {
+                        a_seg
+                            .as_encoded_bytes()
+                            .eq_ignore_ascii_case(p_seg.as_encoded_bytes())
+                    }
+                }
+                _ => false,
+            };
+            if !matched {
+                return false;
+            }
+            acc.push(p_comp.as_os_str());
+        }
+        true
+    }
+
+    #[cfg(not(windows))]
+    {
+        path.starts_with(prefix)
+    }
+}
+
 fn paths_equal_os(a: &Path, b: &Path) -> bool {
     let a = strip_trailing_separators(a);
     let b = strip_trailing_separators(b);
-    #[cfg(windows)]
-    {
-        match (a.to_str(), b.to_str()) {
-            (Some(sa), Some(sb)) => sa.eq_ignore_ascii_case(sb),
-            _ => a == b,
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        a == b
-    }
+    path_starts_with_os(&a, &b) && path_starts_with_os(&b, &a)
 }
 
 /// Returns `true` if `canonical` is a filesystem root or on the current OS's hardcoded system blocklist
@@ -311,6 +412,48 @@ fn windows_explorer_select_arg(path: &Path) -> std::io::Result<std::ffi::OsStrin
     arg.push(path.as_os_str());
     arg.push("\"");
     Ok(arg)
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn can_reveal_linux_with(
+    xdg_open: Option<&Path>,
+    display: Option<&std::ffi::OsStr>,
+    wayland_display: Option<&std::ffi::OsStr>,
+) -> bool {
+    xdg_open.is_some()
+        && (display.is_some_and(|v| !v.is_empty())
+            || wayland_display.is_some_and(|v| !v.is_empty()))
+}
+
+/// Returns `true` when revealing paths in the OS file manager is available in this environment.
+#[allow(dead_code)]
+pub fn can_reveal_in_file_manager() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        resolve_command_path("open").is_some()
+    }
+
+    #[cfg(windows)]
+    {
+        resolve_command_path("explorer.exe").is_some()
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let xdg_open = resolve_command_path("xdg-open");
+        let display = std::env::var_os("DISPLAY");
+        let wayland_display = std::env::var_os("WAYLAND_DISPLAY");
+        can_reveal_linux_with(
+            xdg_open.as_deref(),
+            display.as_deref(),
+            wayland_display.as_deref(),
+        )
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        false
+    }
 }
 
 /// Reveals `path` in the OS file manager without blocking or inheriting terminal stdio.
@@ -824,6 +967,99 @@ mod tests {
         let err = windows_explorer_select_arg(with_quote).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_paths_do_not_collide_under_path_starts_with_os() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let a = PathBuf::from(OsStr::from_bytes(b"/tmp/proj-\xff"));
+        let b = PathBuf::from(OsStr::from_bytes(b"/tmp/proj-\xfe"));
+        assert!(!path_starts_with_os(&a, &b));
+        assert!(path_starts_with_os(&a.join("target"), &a));
+        assert!(!path_starts_with_os(
+            &PathBuf::from(OsStr::from_bytes(b"/tmp/proj-\xff-extra")),
+            &a
+        ));
+    }
+
+    #[test]
+    fn normalize_roots_deduplicates_nested_and_rejects_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("workspace");
+        let child = parent.join("child");
+        let sibling = tmp.path().join("workspace-other");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+
+        let canon_parent = normalize_for_comparison(&std::fs::canonicalize(&parent).unwrap());
+        let canon_sibling = normalize_for_comparison(&std::fs::canonicalize(&sibling).unwrap());
+
+        let collapsed = normalize_roots(&[parent.clone(), child.clone()]).unwrap();
+        assert_eq!(collapsed, vec![canon_parent.clone()]);
+
+        let collapsed_rev = normalize_roots(&[child, parent, sibling]).unwrap();
+        assert_eq!(collapsed_rev, vec![canon_parent, canon_sibling]);
+
+        let implicit_err = normalize_roots(&[]).unwrap_err();
+        assert!(
+            implicit_err.contains("explicit workspace root"),
+            "unexpected error: {implicit_err}"
+        );
+
+        if let Some(home) = dirs::home_dir() {
+            let err = normalize_roots(&[home]).unwrap_err();
+            assert!(
+                err.contains("explicit workspace root"),
+                "unexpected error: {err}"
+            );
+        }
+
+        // Symlinked root deduplicates against canonical root, and blocked system roots fail.
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("workspace-link");
+            test_helpers::create_dir_symlink(&tmp.path().join("workspace"), &link).unwrap();
+            let real_ws = tmp.path().join("workspace");
+            let canon_ws = normalize_for_comparison(&std::fs::canonicalize(&real_ws).unwrap());
+            let deduped = normalize_roots(&[link, real_ws]).unwrap();
+            assert_eq!(deduped, vec![canon_ws]);
+
+            assert!(normalize_roots(&[PathBuf::from("/")]).is_err());
+        }
+        assert!(normalize_roots(&[PathBuf::from("")]).is_err());
+    }
+
+    #[test]
+    fn can_reveal_in_file_manager_matches_current_host_capability() {
+        #[cfg(target_os = "macos")]
+        assert!(can_reveal_in_file_manager());
+        #[cfg(not(target_os = "macos"))]
+        let _ = can_reveal_in_file_manager();
+    }
+
+    #[test]
+    fn linux_reveal_availability_requires_xdg_open_and_display_server() {
+        use std::ffi::OsStr;
+        let xdg = Path::new("/usr/bin/xdg-open");
+        assert!(!can_reveal_linux_with(None, Some(OsStr::new(":0")), None));
+        assert!(!can_reveal_linux_with(Some(xdg), None, None));
+        assert!(!can_reveal_linux_with(
+            Some(xdg),
+            Some(OsStr::new("")),
+            Some(OsStr::new(""))
+        ));
+        assert!(can_reveal_linux_with(
+            Some(xdg),
+            Some(OsStr::new(":0")),
+            None
+        ));
+        assert!(can_reveal_linux_with(
+            Some(xdg),
+            None,
+            Some(OsStr::new("wayland-0"))
+        ));
+    }
 }
 
 #[cfg(not(windows))]
@@ -882,4 +1118,113 @@ pub(crate) fn validate_root(path: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[allow(dead_code)]
+fn canonicalize_best_effort(abs: &Path) -> Result<PathBuf, String> {
+    match std::fs::canonicalize(abs) {
+        Ok(c) => Ok(normalize_for_comparison(&c)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut tail = Vec::new();
+            let mut cursor = abs;
+            while let (Some(name), Some(parent)) = (cursor.file_name(), cursor.parent()) {
+                tail.push(name);
+                match std::fs::canonicalize(parent) {
+                    Ok(c) => {
+                        let mut out = normalize_for_comparison(&c);
+                        for comp in tail.into_iter().rev() {
+                            out.push(comp);
+                        }
+                        return Ok(out);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        cursor = parent;
+                    }
+                    Err(err) => return Err(format!("{}: {err}", abs.display())),
+                }
+            }
+            Ok(normalize_for_comparison(abs))
+        }
+        Err(e) => Err(format!("{}: {e}", abs.display())),
+    }
+}
+
+/// Normalizes and validates explicit workspace roots, rejecting home/system roots and deduplicating
+/// canonical and nested redundant paths.
+#[allow(dead_code)]
+pub(crate) fn normalize_roots(roots: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    if roots.is_empty() {
+        return Err(
+            "no workspace roots provided; pass an explicit workspace root instead of implicit home directory"
+                .to_string(),
+        );
+    }
+
+    let home_norm = dirs::home_dir().map(|home| {
+        let norm = normalize_for_comparison(&home);
+        let canon = std::fs::canonicalize(&home)
+            .ok()
+            .map(|c| normalize_for_comparison(&c));
+        (norm, canon)
+    });
+
+    let mut deduped: Vec<PathBuf> = Vec::with_capacity(roots.len());
+
+    for root in roots {
+        if root.as_os_str().is_empty() {
+            return Err("workspace root cannot be empty; pass an explicit workspace root".into());
+        }
+
+        let abs = std::path::absolute(root).map_err(|e| format!("{}: {e}", root.display()))?;
+        let abs_norm = normalize_for_comparison(&abs);
+
+        if is_blocked_system_path(&abs_norm) {
+            return Err(format!(
+                "refusing to scan blocked system path {}",
+                abs_norm.display()
+            ));
+        }
+
+        if !local_path(&abs_norm) {
+            return Err("ambiguous, network, WSL or filesystem root".into());
+        }
+
+        let canon = canonicalize_best_effort(&abs_norm)?;
+
+        if let Some((ref home, ref canon_home)) = home_norm {
+            let is_home = paths_equal_os(&abs_norm, home)
+                || paths_equal_os(&canon, home)
+                || canon_home
+                    .as_ref()
+                    .is_some_and(|ch| paths_equal_os(&abs_norm, ch) || paths_equal_os(&canon, ch));
+            if is_home {
+                return Err(format!(
+                    "refusing to scan home directory {}; pass an explicit workspace root",
+                    abs.display()
+                ));
+            }
+        }
+
+        if is_blocked_system_path(&canon) {
+            return Err(format!(
+                "refusing to scan blocked system path {}",
+                canon.display()
+            ));
+        }
+
+        if !local_path(&canon) {
+            return Err("ambiguous, network, WSL or filesystem root".into());
+        }
+
+        if deduped
+            .iter()
+            .any(|existing| path_starts_with_os(&canon, existing))
+        {
+            continue;
+        }
+        deduped.retain(|existing| !path_starts_with_os(existing, &canon));
+        deduped.push(canon);
+    }
+
+    Ok(deduped)
 }

@@ -116,6 +116,22 @@ pub fn dir_size(path: &Path) -> u64 {
         .sum()
 }
 
+/// Modification activity status for a project tree relative to a reference clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Activity {
+    /// Latest non-skipped entry timestamp was observed at or before `now`.
+    Known {
+        #[allow(dead_code)]
+        latest: SystemTime,
+        age_days: u64,
+    },
+    /// Activity could not be safely determined (read error, cancellation, or future mtime).
+    Unknown {
+        #[allow(dead_code)]
+        reason: String,
+    },
+}
+
 fn latest(
     path: &Path,
     skip_dirs: &[&str],
@@ -146,6 +162,58 @@ fn latest(
         latest
     }
 }
+
+/// Computes a project's latest non-skipped modification activity relative to `now`.
+///
+/// Any directory read error, cancellation, missing timestamp, or modification timestamp
+/// newer than `now` returns [`Activity::Unknown`] so callers fail closed.
+pub(crate) fn project_activity(
+    path: &Path,
+    skip_dirs: &[&str],
+    now: SystemTime,
+    cancel: &std::sync::atomic::AtomicBool,
+    warnings: &mut Vec<String>,
+) -> Activity {
+    let before = warnings.len();
+    let latest_time = latest(path, skip_dirs, cancel, warnings);
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Activity::Unknown {
+            reason: "scan cancelled".to_string(),
+        };
+    }
+    if warnings.len() != before {
+        return Activity::Unknown {
+            reason: warnings[before..].join("; "),
+        };
+    }
+    let Some(latest) = latest_time else {
+        return Activity::Unknown {
+            reason: "no modification timestamp available".to_string(),
+        };
+    };
+    match now.duration_since(latest) {
+        Ok(age) => Activity::Known {
+            latest,
+            age_days: age.as_secs() / SECONDS_PER_DAY,
+        },
+        Err(_) => Activity::Unknown {
+            reason: "future modification timestamp".to_string(),
+        },
+    }
+}
+
+/// Returns `true` when `activity` is [`Activity::Known`] and at least `older_than_days` old.
+///
+/// Exact boundary: a project is inactive for `--older-than N` iff `Activity::Known` and
+/// `now.duration_since(latest) >= Duration::from_secs(N.saturating_mul(86_400))`.
+/// [`Activity::Unknown`] always returns `false`.
+pub(crate) fn is_inactive(activity: &Activity, older_than_days: u64) -> bool {
+    match activity {
+        Activity::Known { age_days, .. } => *age_days >= older_than_days,
+        Activity::Unknown { .. } => false,
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn latest_mtime(path: &Path, skip_dirs: &[&str]) -> Option<SystemTime> {
     latest(path, skip_dirs, &false.into(), &mut vec![])
@@ -161,9 +229,8 @@ pub(crate) fn inactive(
     cancel: &std::sync::atomic::AtomicBool,
     warnings: &mut Vec<String>,
 ) -> bool {
-    latest(path, skip_dirs, cancel, warnings)
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age >= Duration::from_secs(days.saturating_mul(SECONDS_PER_DAY)))
+    let activity = project_activity(path, skip_dirs, SystemTime::now(), cancel, warnings);
+    is_inactive(&activity, days)
 }
 
 /// Returns `true` if `cmd` resolves to an executable file on `PATH` (or directly if it contains a separator).
@@ -643,5 +710,121 @@ mod tests {
             let err = validate_symlink_within(root_child, allowed.path()).unwrap_err();
             assert!(matches!(err, DustError::BlockedPath(_)));
         }
+    }
+
+    #[test]
+    fn project_activity_enforces_exact_boundary_future_and_unreadable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let proj = tmp.path().join("proj");
+        let src = proj.join("src");
+        let git_dir = proj.join(".git");
+        let target_dir = proj.join("target");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&git_dir).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+
+        let main_rs = src.join("main.rs");
+        std::fs::write(&main_rs, b"fn main() {}").unwrap();
+
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let skip_dirs = &[".git", "target", "node_modules"];
+
+        let mut warnings = Vec::new();
+        let baseline_now = SystemTime::now() + Duration::from_secs(60);
+        let baseline = project_activity(&proj, skip_dirs, baseline_now, &cancel, &mut warnings);
+        let Activity::Known { latest, .. } = baseline else {
+            panic!("expected Activity::Known, got {baseline:?}");
+        };
+        assert!(warnings.is_empty());
+
+        // Files inside .git and SKIP_MTIME_DIRS do not affect latest mtime.
+        let skipped_future = latest + Duration::from_secs(10);
+        let git_index = git_dir.join("index");
+        std::fs::File::create(&git_index)
+            .unwrap()
+            .set_modified(skipped_future)
+            .unwrap();
+        let target_bin = target_dir.join("app.rlib");
+        std::fs::File::create(&target_bin)
+            .unwrap()
+            .set_modified(skipped_future)
+            .unwrap();
+
+        // Exact boundary: 30 * 86_400s matches; 30 * 86_400s - 1s does NOT match.
+        let exact_boundary_now = latest + Duration::from_secs(30 * SECONDS_PER_DAY);
+        let at_boundary =
+            project_activity(&proj, skip_dirs, exact_boundary_now, &cancel, &mut warnings);
+        assert_eq!(
+            at_boundary,
+            Activity::Known {
+                latest,
+                age_days: 30,
+            }
+        );
+        assert!(is_inactive(&at_boundary, 30));
+        assert!(!is_inactive(&at_boundary, 31));
+
+        let just_under_now = latest + Duration::from_secs(30 * SECONDS_PER_DAY - 1);
+        let just_under = project_activity(&proj, skip_dirs, just_under_now, &cancel, &mut warnings);
+        assert_eq!(
+            just_under,
+            Activity::Known {
+                latest,
+                age_days: 29,
+            }
+        );
+        assert!(!is_inactive(&just_under, 30));
+        assert!(warnings.is_empty());
+
+        // Future timestamp (mtime = now + 60s) -> Activity::Unknown { reason } and is_inactive == false.
+        let future_file = src.join("future.rs");
+        std::fs::File::create(&future_file)
+            .unwrap()
+            .set_modified(exact_boundary_now + Duration::from_secs(60))
+            .unwrap();
+        let future_act =
+            project_activity(&proj, skip_dirs, exact_boundary_now, &cancel, &mut warnings);
+        assert!(matches!(future_act, Activity::Unknown { .. }));
+        assert!(!is_inactive(&future_act, 30));
+        assert!(!is_inactive(&future_act, 0));
+        std::fs::remove_file(&future_file).unwrap();
+
+        // Unreadable subdir (chmod 000 on unix) -> Activity::Unknown and is_inactive == false.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let locked = src.join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            std::fs::write(locked.join("secret.rs"), b"x").unwrap();
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+            let mut unreadable_warnings = Vec::new();
+            let unreadable_act = project_activity(
+                &proj,
+                skip_dirs,
+                exact_boundary_now,
+                &cancel,
+                &mut unreadable_warnings,
+            );
+            let inactive_while_locked = inactive(&proj, 0, skip_dirs, &cancel, &mut vec![]);
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            assert!(matches!(unreadable_act, Activity::Unknown { .. }));
+            assert!(!is_inactive(&unreadable_act, 0));
+            assert!(!inactive_while_locked);
+            assert!(!unreadable_warnings.is_empty());
+        }
+
+        // Cancelled scan -> Activity::Unknown and is_inactive == false.
+        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let cancelled_act = project_activity(
+            &proj,
+            skip_dirs,
+            exact_boundary_now,
+            &cancelled,
+            &mut warnings,
+        );
+        assert!(matches!(cancelled_act, Activity::Unknown { .. }));
+        assert!(!is_inactive(&cancelled_act, 0));
     }
 }
