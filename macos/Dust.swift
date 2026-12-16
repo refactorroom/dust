@@ -12,30 +12,42 @@ struct DustApp: App {
     }
 }
 
-private let ink = Color(red: 0.04, green: 0.14, blue: 0.26)
-private let ocean = Color(red: 0.01, green: 0.39, blue: 0.76)
-private let muted = Color(red: 0.29, green: 0.38, blue: 0.47)
+let ink = Color(red: 0.04, green: 0.14, blue: 0.26)
+let ocean = Color(red: 0.01, green: 0.39, blue: 0.76)
+let muted = Color(red: 0.29, green: 0.38, blue: 0.47)
+let surface = Color(red: 0.965, green: 0.982, blue: 1)
 
 extension Cache {
+    var groupName: String {
+        name.components(separatedBy: " / ")[0]
+    }
     var bulkItems: [Cache] {
         (parts.isEmpty ? [self] : parts).filter { $0.eligible && !$0.individual }
     }
     var style: (symbol: String, detail: String, color: Color) {
-        switch name {
-        case "Rust Cargo Cache": return ("shippingbox", "Registry packages and Git sources", Color(red: 0.86, green: 0.39, blue: 0.19))
-        case "Go Cache": return ("chevron.left.forwardslash.chevron.right", "Modules, builds, tests and fuzzing", .cyan)
-        case "npm Cache": return ("square.stack.3d.up", "Downloaded Node packages", .red)
-        case "pnpm Store": return ("square.grid.2x2", "Shared package files", .orange)
-        case "Yarn Cache": return ("archivebox", "Downloaded JavaScript packages", .blue)
+        switch groupName {
+        case "Rust Cargo Cache": return ("gearshape", "Registry packages and Git sources", Color(red: 0.76, green: 0.27, blue: 0.14))
+        case "Go Cache": return ("chevron.left.forwardslash.chevron.right", "Modules, builds, tests and fuzzing", Color(red: 0.00, green: 0.62, blue: 0.78))
+        case "gopls": return ("text.magnifyingglass", "Go language server index cache", Color(red: 0.06, green: 0.46, blue: 0.43))
+        case "golangci-lint": return ("checkmark.seal", "Go linter analysis cache", Color(red: 0.05, green: 0.56, blue: 0.53))
+        case "npm Cache": return ("shippingbox", "Downloaded Node packages", Color(red: 0.78, green: 0.21, blue: 0.21))
+        case "pnpm Store": return ("square.grid.2x2", "Shared package files", Color(red: 0.88, green: 0.48, blue: 0.11))
+        case "Yarn Cache": return ("archivebox", "Downloaded JavaScript packages", Color(red: 0.17, green: 0.56, blue: 0.73))
         case "Xcode DerivedData": return ("hammer", "Build products and indexes", ocean)
-        case "Homebrew Cache": return ("arrow.down.to.line", "Downloaded formulas and bottles", Color(red: 0.77, green: 0.55, blue: 0.12))
-        default: return ("cube", eligible ? "Review before deletion" : "Inspect cache details", Color(red: 0.02, green: 0.62, blue: 0.65))
+        case "Homebrew Cache": return ("mug", "Downloaded formulas and bottles", Color(red: 0.77, green: 0.49, blue: 0.09))
+        case "pip Cache": return ("shippingbox", "Downloaded Python wheels and packages", Color(red: 0.22, green: 0.46, blue: 0.67))
+        case "uv Cache": return ("bolt", "Python packages and virtual environments", Color(red: 0.43, green: 0.34, blue: 0.81))
+        case "Docker Build Cache": return ("cube.transparent", "BuildKit layers and cache mounts", Color(red: 0.05, green: 0.60, blue: 0.86))
+        case "Docker Dangling Images": return ("square.stack", "Untagged container image layers", Color(red: 0.08, green: 0.48, blue: 0.78))
+        case "Gradle Cache": return ("cube", "Build outputs and downloaded artifacts", Color(red: 0.09, green: 0.54, blue: 0.45))
+        case "Maven Cache": return ("cube", "Local Java repository artifacts", Color(red: 0.72, green: 0.26, blue: 0.22))
+        default: return ("folder", eligible ? "Review before deletion" : "Inspect cache details", Color(red: 0.24, green: 0.42, blue: 0.56))
         }
     }
 }
 
 // Use the property wrapper on SDKs where the State macro requires full Xcode.
-private typealias LocalState<Value> = State<Value>
+typealias LocalState<Value> = State<Value>
 
 struct Dashboard: View {
     private static let mascot = Bundle.main.url(forResource: "mascot", withExtension: "png")
@@ -164,7 +176,7 @@ struct Dashboard: View {
                 .foregroundStyle(muted).font(.callout).padding(.vertical, 12)
         }
         .padding(.horizontal, 28).frame(minWidth: 550, minHeight: 450)
-        .foregroundStyle(ink).background(Color(red: 0.965, green: 0.982, blue: 1))
+        .foregroundStyle(ink).background(surface)
         .task { await refresh() }
         .alert("Full Disk Access Help", isPresented: $showingAccessHelp) {
             Button("Open System Settings") {
@@ -177,28 +189,15 @@ struct Dashboard: View {
             Text("If a cache reports an access issue, you can enable Dust in Privacy & Security → Full Disk Access. This grants broad access to private files. Reopen Dust or rescan after changing the setting.")
         }
         .sheet(item: $pending) { review in
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Permanently delete \(review.count) items (\(size(review.bytes)))?")
-                    .font(.title2.bold())
-                Text("This cannot be undone. Files bypass Trash.").foregroundStyle(.red)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(reviewedRows) { row in
-                            Text(row.name + " · " + size(row.bytes)).fontWeight(.medium)
-                            Text(row.impact).foregroundStyle(.secondary).textSelection(.enabled)
-                            Divider()
-                        }
-                    }
-                }.frame(maxHeight: 340)
-                HStack {
-                    Spacer()
-                    Button("Cancel", role: .cancel) { pending = nil }.keyboardShortcut(.cancelAction)
-                    Button("Permanently Delete", role: .destructive) {
-                        pending = nil
-                        Task { await refresh(review) }
-                    }.buttonStyle(.borderedProminent).tint(.red)
+            ReviewSheet(
+                review: review,
+                rows: reviewedRows,
+                onCancel: { pending = nil },
+                onConfirm: {
+                    pending = nil
+                    Task { await refresh(review) }
                 }
-            }.padding(24).frame(width: 520)
+            )
         }
         .alert("Dust couldn’t finish", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("OK", role: .cancel) {}
@@ -283,10 +282,8 @@ struct Dashboard: View {
     private func summary(_ cache: Cache) -> some View {
         let style = cache.style
         return HStack(spacing: 14) {
-            Image(systemName: style.symbol).font(.system(size: 17, weight: .medium))
-                .foregroundStyle(style.color).frame(width: 38, height: 38)
-                .background(style.color.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
-                .scaleEffect(hovered == cache.id && !reduceMotion ? 1.1 : 1)
+            CacheIcon(cache: cache, size: 38)
+                .scaleEffect(hovered == cache.id && !reduceMotion ? 1.04 : 1)
             VStack(alignment: .leading, spacing: 3) {
                 Text(cache.name).font(.system(size: 14, weight: .semibold))
                 Text(style.detail).foregroundStyle(muted).font(.callout)
