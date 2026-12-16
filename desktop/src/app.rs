@@ -450,7 +450,9 @@ impl AppState {
 
         let preview = modal.plan.preview();
         let results = match modal.plan.confirm(&preview) {
-            Ok(confirmed) => confirmed.execute_with_pins(&AtomicBool::new(false), &self.config.pins),
+            Ok(confirmed) => {
+                confirmed.execute_with_pins(&AtomicBool::new(false), &self.config.pins)
+            }
             Err(err) => {
                 self.status_message = Some(format!("Trash confirmation rejected: {err}"));
                 self.focused_row = modal.return_focus_to;
@@ -554,7 +556,10 @@ impl eframe::App for DesktopApp {
                     ui.spinner();
                     ui.label("Scanning...");
                 } else if ui
-                    .add_enabled(!self.state.roots.is_empty(), egui::Button::new("Scan (Ctrl+R)"))
+                    .add_enabled(
+                        !self.state.roots.is_empty(),
+                        egui::Button::new("Scan (Ctrl+R)"),
+                    )
                     .clicked()
                 {
                     self.state.start_background_scan(Some(ctx.clone()));
@@ -858,22 +863,24 @@ impl DesktopApp {
                     format_bytes(modal.total_bytes)
                 ));
                 ui.separator();
-                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                    for item in &modal.items {
-                        ui.group(|ui| {
-                            ui.horizontal(|ui| {
-                                ui.strong(&item.label);
-                                ui.label(format_bytes(item.bytes));
-                                ui.weak(format!("{:?}", item.recovery));
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for item in &modal.items {
+                            ui.group(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.strong(&item.label);
+                                    ui.label(format_bytes(item.bytes));
+                                    ui.weak(format!("{:?}", item.recovery));
+                                });
+                                ui.small(item.path.display().to_string());
+                                ui.small(format!("Recovery: {}", item.impact));
+                                if !item.evidence.is_empty() {
+                                    ui.small(format!("Evidence: {}", item.evidence));
+                                }
                             });
-                            ui.small(item.path.display().to_string());
-                            ui.small(format!("Recovery: {}", item.impact));
-                            if !item.evidence.is_empty() {
-                                ui.small(format!("Evidence: {}", item.evidence));
-                            }
-                        });
-                    }
-                });
+                        }
+                    });
                 ui.separator();
                 ui.horizontal(|ui| {
                     if ui.button("Cancel (Esc)").clicked() {
@@ -1112,7 +1119,9 @@ mod tests {
         let results = state.confirm_trash();
         assert!(state.review_modal().is_none());
         assert!(
-            results.iter().any(|r| matches!(r.status, CleanStatus::Moved(_))),
+            results
+                .iter()
+                .any(|r| matches!(r.status, CleanStatus::Moved(_))),
             "expected Moved result, got {results:?}"
         );
         // Focus restored to nearest surviving row (alpha).
