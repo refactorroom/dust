@@ -9,7 +9,7 @@ use std::{
 };
 
 type Id = (u64, u64);
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Recovery {
     Rebuildable,
     Downloadable,
@@ -316,7 +316,9 @@ impl Snapshot {
             let (file, risk) = match name.as_ref() {
                 "target" => ("Cargo.toml", Rebuildable),
                 "node_modules" => ("package.json", Expensive),
-                ".next" | ".nuxt" | ".turbo" | ".parcel-cache" => ("package.json", Expensive),
+                ".next" | ".nuxt" | ".turbo" | ".parcel-cache" | "dist" | "build" => {
+                    ("package.json", Expensive)
+                }
                 "__pycache__" => ("pyproject.toml", Rebuildable),
                 _ => {
                     return Err(std::io::Error::other(
@@ -359,8 +361,7 @@ impl Snapshot {
             let n = p
                 .file_name()
                 .unwrap()
-                .to_str()
-                .ok_or_else(|| std::io::Error::other("ambiguous filename"))?
+                .to_string_lossy()
                 .to_lowercase();
             let rel = p.strip_prefix(&path).unwrap();
             if [
@@ -403,6 +404,9 @@ impl Snapshot {
                             && matches!(n.as_str(), "package.json" | "license" | "readme.md")
                             || rel.components().count() >= 2
                                 && matches!(ext, "js" | "mjs" | "cjs" | "ts" | "css" | "map")
+                    }
+                    "projects" if matches!(name.as_ref(), ".next" | ".nuxt" | "dist" | "build") => {
+                        true
                     }
                     "playwright" => {
                         matches!(

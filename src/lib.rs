@@ -41,15 +41,22 @@ pub use schedule::{
 };
 mod providers;
 pub use providers::{ScanRequest, PROVIDERS};
+mod projects;
+pub use projects::{
+    explore_projects, filter_and_sort_projects, plan_from_project_artifacts, ArtifactEntry,
+    ProjectEntry, ProjectExplorerReport, ProjectScanOptions, ProjectSort, ProjectStack,
+    WorkspaceOwnership,
+};
 mod scanner;
 mod utils;
+pub use utils::Activity;
 mod walk;
 #[cfg(target_os = "linux")]
 mod wsl_scope;
 
 pub use cleaners::{CleanCategory, CleanResult, CleanStatus};
 use cleaners::{Cleaner, CustomCacheCleaner};
-pub use scanner::ScanConfig;
+pub use scanner::{ArtifactKind, ScanConfig};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
