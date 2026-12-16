@@ -134,8 +134,11 @@ impl Cli {
     /// Loads configuration from `--config` (must exist and parse) or the default path (optional if missing).
     pub fn load_config(&self) -> anyhow::Result<DustConfig> {
         if let Some(path) = &self.config {
-            if !path.exists() {
-                anyhow::bail!("config file not found: {}", path.display());
+            match std::fs::symlink_metadata(path) {
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    anyhow::bail!("config file not found: {}", path.display());
+                }
+                Ok(_) | Err(_) => {}
             }
             return Ok(dust::load_config_from(path)?);
         }

@@ -32,6 +32,12 @@ impl CustomCacheCleaner {
                 "custom cache path cannot be empty".to_string(),
             ));
         }
+        if !self.path.is_absolute() {
+            return Err(CleanStatus::Error(format!(
+                "custom cache path must be absolute (or start with ~/): {}",
+                self.path.display()
+            )));
+        }
 
         match is_safe_to_delete_within(&self.path, &self.allowed_root) {
             Ok(canon) => {
@@ -48,6 +54,12 @@ impl CustomCacheCleaner {
             )),
             Err(err) => Err(CleanStatus::Error(err.to_string())),
         }
+    }
+
+    /// Validates the custom cache target and returns its estimated byte size,
+    /// or the exact `CleanStatus::Skipped` / `CleanStatus::Error` status.
+    pub(crate) fn probe(&self) -> Result<u64, CleanStatus> {
+        self.validate_target().map(|canon| dir_size(&canon))
     }
 }
 
@@ -241,5 +253,37 @@ mod tests {
             empty_path.clean(DeleteMode::Permanent).status,
             CleanStatus::Error(_)
         ));
+    }
+
+    #[test]
+    fn rejects_relative_paths() {
+        let home = tempfile::tempdir().unwrap();
+
+        for rel in [".", "build", "../escape"] {
+            let cleaner = CustomCacheCleaner::new(
+                "Relative Cache".to_string(),
+                PathBuf::from(rel),
+                home.path().to_path_buf(),
+            );
+            assert!(!cleaner.detect(), "should not detect relative path `{rel}`");
+            assert_eq!(cleaner.estimate_size(), 0);
+            match cleaner.probe() {
+                Err(CleanStatus::Error(msg)) => {
+                    assert!(
+                        msg.contains("must be absolute"),
+                        "unexpected error message for `{rel}`: {msg}"
+                    );
+                }
+                other => panic!("expected CleanStatus::Error for `{rel}`, got {other:?}"),
+            }
+            assert!(matches!(
+                cleaner.clean(DeleteMode::DryRun).status,
+                CleanStatus::Error(_)
+            ));
+            assert!(matches!(
+                cleaner.clean(DeleteMode::Permanent).status,
+                CleanStatus::Error(_)
+            ));
+        }
     }
 }

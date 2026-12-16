@@ -140,27 +140,7 @@ impl Plan {
         projects: &[ScanConfig],
     ) -> Self {
         let mut plan = Self::default();
-        let mut all_cleaners = cleaners::build_cleaners(caches);
-
-        if !custom_caches.is_empty() {
-            if let Some(home) = dirs::home_dir() {
-                for custom in custom_caches {
-                    all_cleaners.push(Box::new(CustomCacheCleaner::new(
-                        custom.name.clone(),
-                        custom.path.clone(),
-                        home.clone(),
-                    )));
-                }
-            } else {
-                for custom in custom_caches {
-                    plan.skipped.push(cleaners::skipped_result(
-                        &custom.name,
-                        CleanCategory::Custom,
-                        "home directory unavailable",
-                    ));
-                }
-            }
-        }
+        let all_cleaners = cleaners::build_cleaners(caches);
 
         for cleaner in all_cleaners {
             if cleaner.detect() {
@@ -176,6 +156,44 @@ impl Plan {
                     cleaner.category(),
                     "tool or cache unavailable",
                 ));
+            }
+        }
+
+        if !custom_caches.is_empty() {
+            if let Some(home) = dirs::home_dir() {
+                for custom in custom_caches {
+                    let cleaner = CustomCacheCleaner::new(
+                        custom.name.clone(),
+                        custom.path.clone(),
+                        home.clone(),
+                    );
+                    match cleaner.probe() {
+                        Ok(size) => {
+                            plan.targets.push(Target {
+                                label: cleaner.name().to_owned(),
+                                category: cleaner.category(),
+                                size,
+                                action: Action::Cache(Box::new(cleaner)),
+                            });
+                        }
+                        Err(status) => {
+                            plan.skipped.push(CleanResult {
+                                target: custom.name.clone(),
+                                category: CleanCategory::Custom,
+                                bytes: 0,
+                                status,
+                            });
+                        }
+                    }
+                }
+            } else {
+                for custom in custom_caches {
+                    plan.skipped.push(cleaners::skipped_result(
+                        &custom.name,
+                        CleanCategory::Custom,
+                        "home directory unavailable",
+                    ));
+                }
             }
         }
 
@@ -285,4 +303,178 @@ pub fn desktop_caches(
         results.push(result);
     }
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_rust_project(dir: &std::path::Path, bytes: usize) {
+        std::fs::create_dir_all(dir.join("target")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]").unwrap();
+        std::fs::write(dir.join("target/bin"), vec![0u8; bytes]).unwrap();
+    }
+
+    #[test]
+    fn scan_with_config_multi_root_labeling_and_nonexistent_root_resilience() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws_a = tmp.path().join("ws_a");
+        let ws_b = tmp.path().join("ws_b");
+        let ws_missing = tmp.path().join("ws_missing");
+
+        make_rust_project(&ws_a.join("app"), 100);
+        make_rust_project(&ws_b.join("app"), 200);
+
+        let multi = Plan::scan_with_config(
+            Caches::default(),
+            &[],
+            &[
+                ScanConfig {
+                    root: ws_a.clone(),
+                    aggressive: false,
+                    older_than_days: None,
+                    excludes: Vec::new(),
+                },
+                ScanConfig {
+                    root: ws_missing.clone(),
+                    aggressive: false,
+                    older_than_days: None,
+                    excludes: Vec::new(),
+                },
+                ScanConfig {
+                    root: ws_b.clone(),
+                    aggressive: false,
+                    older_than_days: None,
+                    excludes: Vec::new(),
+                },
+            ],
+        );
+
+        assert_eq!(multi.targets.len(), 2);
+        let expected_a = PathBuf::from("ws_a")
+            .join("app")
+            .join("target")
+            .display()
+            .to_string();
+        let expected_b = PathBuf::from("ws_b")
+            .join("app")
+            .join("target")
+            .display()
+            .to_string();
+        assert_eq!(multi.targets[0].label(), expected_a);
+        assert_eq!(multi.targets[0].size(), 100);
+        assert_eq!(multi.targets[1].label(), expected_b);
+        assert_eq!(multi.targets[1].size(), 200);
+
+        // Single-root scan omits the root folder prefix.
+        let single = Plan::scan_with_config(
+            Caches::default(),
+            &[],
+            &[ScanConfig {
+                root: ws_a,
+                aggressive: false,
+                older_than_days: None,
+                excludes: Vec::new(),
+            }],
+        );
+        assert_eq!(single.targets.len(), 1);
+        assert_eq!(
+            single.targets[0].label(),
+            PathBuf::from("app").join("target").display().to_string()
+        );
+
+        // Nonexistent-only root returns empty plan without errors.
+        let missing_only = Plan::scan_with_config(
+            Caches::default(),
+            &[],
+            &[ScanConfig {
+                root: ws_missing,
+                aggressive: false,
+                older_than_days: None,
+                excludes: Vec::new(),
+            }],
+        );
+        assert!(missing_only.targets.is_empty());
+        assert!(missing_only.skipped.is_empty());
+    }
+
+    #[test]
+    fn scan_with_config_deduplicates_overlapping_roots_canonically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("parent");
+        let child = parent.join("child");
+        make_rust_project(&child.join("app"), 512);
+
+        let canonical_child = std::fs::canonicalize(&child).unwrap();
+        let plan = Plan::scan_with_config(
+            Caches::default(),
+            &[],
+            &[
+                ScanConfig {
+                    root: parent,
+                    aggressive: false,
+                    older_than_days: None,
+                    excludes: Vec::new(),
+                },
+                ScanConfig {
+                    root: child,
+                    aggressive: false,
+                    older_than_days: None,
+                    excludes: Vec::new(),
+                },
+                ScanConfig {
+                    root: canonical_child,
+                    aggressive: false,
+                    older_than_days: None,
+                    excludes: Vec::new(),
+                },
+            ],
+        );
+
+        assert_eq!(plan.targets.len(), 1);
+        assert_eq!(plan.targets[0].size(), 512);
+    }
+
+    #[test]
+    fn scan_with_config_surfaces_unsafe_custom_cache_errors_verbatim() {
+        #[cfg(unix)]
+        let root_path = PathBuf::from("/");
+        #[cfg(windows)]
+        let root_path = PathBuf::from(r"C:\");
+
+        let custom_caches = vec![
+            CustomCacheConfig {
+                name: "Root Danger".to_string(),
+                path: root_path,
+            },
+            CustomCacheConfig {
+                name: "Relative Danger".to_string(),
+                path: PathBuf::from("relative/cache"),
+            },
+        ];
+
+        let plan = Plan::scan_with_config(Caches::default(), &custom_caches, &[]);
+        assert!(plan.targets.is_empty());
+        assert_eq!(plan.skipped.len(), 2);
+
+        assert_eq!(plan.skipped[0].target, "Root Danger");
+        assert_eq!(plan.skipped[0].category, CleanCategory::Custom);
+        assert_eq!(plan.skipped[0].bytes, 0);
+        assert!(
+            matches!(&plan.skipped[0].status, CleanStatus::Error(_)),
+            "expected CleanStatus::Error for root path, got {:?}",
+            plan.skipped[0].status
+        );
+
+        assert_eq!(plan.skipped[1].target, "Relative Danger");
+        assert_eq!(plan.skipped[1].category, CleanCategory::Custom);
+        assert_eq!(plan.skipped[1].bytes, 0);
+        match &plan.skipped[1].status {
+            CleanStatus::Error(msg) => assert!(
+                msg.contains("must be absolute"),
+                "unexpected error message: {msg}"
+            ),
+            other => panic!("expected CleanStatus::Error for relative path, got {other:?}"),
+        }
+    }
 }

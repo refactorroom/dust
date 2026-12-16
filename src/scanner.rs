@@ -235,14 +235,14 @@ pub(crate) fn discover(
     };
 
     let errors = crate::walk::visit(&root, cancel, |path, meta| {
+        if !meta.is_dir() {
+            return false;
+        }
         if is_excluded(path) {
             return false;
         }
         if path == root {
             return true;
-        }
-        if !meta.is_dir() {
-            return false;
         }
         let name = path.file_name().unwrap().to_string_lossy();
         let parent = path.parent().unwrap();

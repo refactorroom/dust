@@ -236,17 +236,22 @@ fn cli_config_respects_exclude_and_custom_caches() {
     std::fs::write(custom_dir.join("cached.bin"), vec![1u8; 1024]).unwrap();
 
     let config_path = home.path().join("dust-config.toml");
-    std::fs::write(
-        &config_path,
-        r#"
+    #[cfg(unix)]
+    let config_contents = r#"
 exclude = ["~/ws/keep-proj"]
 
 [[custom_caches]]
 name = "My Tool Cache"
 path = "~/my-tool-cache"
-"#,
-    )
-    .unwrap();
+"#
+    .to_string();
+    #[cfg(windows)]
+    let config_contents = format!(
+        "exclude = ['{}']\n\n[[custom_caches]]\nname = \"My Tool Cache\"\npath = '{}'\n",
+        keep_proj.display(),
+        custom_dir.display(),
+    );
+    std::fs::write(&config_path, config_contents).unwrap();
 
     // --config with --projects only: respects exclude and does NOT implicitly include custom_caches
     let projects_only = Command::new(env!("CARGO_BIN_EXE_dust"))
@@ -371,4 +376,71 @@ fn cli_init_config_creates_template_and_refuses_overwrite() {
     assert!(!second.status.success());
     let stderr = String::from_utf8_lossy(&second.stderr);
     assert!(stderr.contains("already exists"), "stderr:\n{stderr}");
+}
+
+#[test]
+fn cli_missing_explicit_config_fails_fast() {
+    let home = create_home_tempdir();
+    let missing = home.path().join("does-not-exist.toml");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .args([
+            "--config",
+            missing.to_str().unwrap(),
+            "--projects",
+            home.path().to_str().unwrap(),
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("config file not found"),
+        "stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn cli_unsafe_custom_cache_reports_error_in_dry_run() {
+    let home = create_home_tempdir();
+    let config_path = home.path().join("unsafe-custom.toml");
+
+    #[cfg(unix)]
+    let unsafe_root = "/";
+    #[cfg(windows)]
+    let unsafe_root = r"C:\";
+
+    let config_contents = format!(
+        "[[custom_caches]]\nname = \"Root Cache\"\npath = '{unsafe_root}'\n\n[[custom_caches]]\nname = \"Relative Cache\"\npath = \"rel/cache\"\n"
+    );
+    std::fs::write(&config_path, config_contents).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("PATH", "")
+        .args([
+            "--config",
+            config_path.to_str().unwrap(),
+            "--all",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Root Cache"), "stdout:\n{stdout}");
+    assert!(stdout.contains("Relative Cache"), "stdout:\n{stdout}");
+    assert!(stdout.contains("Custom"), "stdout:\n{stdout}");
+    assert!(stdout.contains("Error ("), "stdout:\n{stdout}");
+    assert!(stdout.contains("must be absolute"), "stdout:\n{stdout}");
 }

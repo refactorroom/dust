@@ -189,7 +189,7 @@ dust --init-config
 dust --init-config --config ./my-dust.toml
 ```
 
-Use `--config PATH` to load an explicit file instead of the default path. CLI flags always override values in `[defaults]`, and `--dry-run` always takes precedence over `trash = true`.
+Use `--config PATH` to load an explicit file instead of the default path. CLI flags always override values in `[defaults]`, and `--dry-run` always takes precedence over `trash = true`. In CLI mode, `[[custom_caches]]` entries run under `--all` (and always appear in the interactive TUI).
 
 ```toml
 # Workspace roots scanned automatically when launching the TUI without --projects.
