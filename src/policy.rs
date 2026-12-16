@@ -434,6 +434,8 @@ pub(crate) fn globals(plan: &mut Plan, c: Caches) {
         let p = &row.path;
         let approved = match row.provider {
             "cargo" => p == &home.join(".cargo/registry/cache"),
+            #[cfg(target_os = "macos")]
+            "go" if row.evidence == crate::providers::GO_FALLBACK => false,
             "go" => p == &platform::go_cache_fallback(&home),
             "npm" => p == &platform::npm_cache_fallback(&home),
             "playwright" => platform::go_cache_fallback(&home)

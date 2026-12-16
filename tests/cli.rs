@@ -796,3 +796,44 @@ fn desktop_review() {
         assert!(cache.parent().unwrap().exists());
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn desktop_go_fallback_is_read_only() {
+    use std::io::{BufRead, BufReader};
+    let home = tempfile::tempdir().unwrap();
+    let bucket = home.path().join("Library/Caches/go-build/aa");
+    let modules = home.path().join("go/pkg/mod");
+    std::fs::create_dir_all(&bucket).unwrap();
+    std::fs::create_dir_all(&modules).unwrap();
+    std::fs::write(bucket.join(format!("{}-a", "a".repeat(64))), "abc").unwrap();
+    std::fs::write(modules.join("blob"), "abcde").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env_clear()
+        .env("HOME", home.path())
+        .env("PATH", "")
+        .args(["--desktop", "--permanent", "--yes"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    let first: serde_json::Value = serde_json::from_str(&line).unwrap();
+    let go: Vec<_> = first["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["name"].as_str().unwrap().starts_with("Go Cache / "))
+        .collect();
+    assert_eq!(go.len(), 2);
+    assert_eq!(
+        go.iter().map(|r| r["bytes"].as_u64().unwrap()).sum::<u64>(),
+        8
+    );
+    assert!(go.iter().all(|r| r["eligible"] == false));
+}

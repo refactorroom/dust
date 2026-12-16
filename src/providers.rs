@@ -5,6 +5,9 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+#[cfg(target_os = "macos")]
+pub(crate) const GO_FALLBACK: &str = "Go default (unverified)";
+
 pub const PROVIDERS: &[&str] = &[
     "go",
     "cargo",
@@ -120,7 +123,24 @@ impl Provider for &'static str {
                             continue;
                         }
                         match &result {
-                            Err(e) => warnings.push(format!("go {}: {e}", evidence[i])),
+                            Err(e) => {
+                                warnings.push(format!("go {}: {e}", evidence[i]));
+                                #[cfg(target_os = "macos")]
+                                if !ctx.cancel.load(Ordering::Relaxed) {
+                                    let path = if i == 0 {
+                                        platform::go_cache_fallback(home)
+                                    } else {
+                                        home.join("go/pkg/mod")
+                                    };
+                                    if path
+                                        .symlink_metadata()
+                                        .is_ok_and(|m| m.is_dir() && !platform::link(&m))
+                                    {
+                                        paths[i] = Some(path);
+                                        evidence[i] = GO_FALLBACK;
+                                    }
+                                }
+                            }
                             Ok(out) => {
                                 let line = out.lines().nth(i).unwrap();
                                 paths[i] = Some(if line.is_empty() {

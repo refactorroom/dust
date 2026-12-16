@@ -308,3 +308,35 @@ fn junction_in_parent_is_rejected() {
         "{s}"
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn go_missing_tool_defaults() {
+    let home = tempfile::tempdir().unwrap();
+    let separate = home.path().join("override");
+    for (dir, data) in [
+        (home.path().join("Library/Caches/go-build"), "abc"),
+        (home.path().join("go/pkg/mod"), "abcde"),
+        (separate.clone(), "abcdefg"),
+    ] {
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("blob"), data).unwrap();
+    }
+    let scan = |key: Option<&str>| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_dust"));
+        cmd.env_clear().env("HOME", home.path()).env("PATH", "");
+        if let Some(key) = key {
+            cmd.env(key, &separate);
+        }
+        let out = cmd.args(["scan", "--ecosystem", "go"]).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let defaults = scan(None);
+    let build_override = scan(Some("GOCACHE"));
+    let mod_override = scan(Some("GOMODCACHE"));
+    assert!(defaults.contains("Total: 8 B") && defaults.contains("warning"));
+    assert_eq!(defaults.matches("[Go default (unverified)]").count(), 2);
+    assert!(build_override.contains("Total: 12 B") && build_override.contains("[GOCACHE]"));
+    assert!(mod_override.contains("Total: 10 B") && mod_override.contains("[GOMODCACHE]"));
+}
