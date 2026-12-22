@@ -68,6 +68,9 @@ pub(super) fn execute(review: &mut Review, ticket: Ticket, cancel: &AtomicBool) 
                     .take()
                     .context("Missing reviewed WSL session")
                     .and_then(|mut session| {
+                        #[cfg(windows)]
+                        let _lease =
+                            super::maintenance::cleanup(&session.registration, &group.environment)?;
                         session.verify(&group.environment)?;
                         remote(&session, &ticket, index, &mut items, cancel)
                     })

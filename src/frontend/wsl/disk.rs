@@ -226,7 +226,7 @@ pub(super) fn recheck(bound: &Binding) -> Result<Observation> {
 }
 
 #[cfg(windows)]
-mod native {
+pub(super) mod native {
     use super::*;
     use anyhow::Context;
     use std::{
@@ -248,7 +248,7 @@ mod native {
         s.encode_utf16().chain([0]).collect()
     }
 
-    fn root(drive: &str) -> Result<String> {
+    pub(in crate::wsl) fn root(drive: &str) -> Result<String> {
         // Reject SUBST and redirected DOS devices before resolving the mount.
         let mut device = [0u16; 512];
         // SAFETY: terminated drive name and writable character buffer.
@@ -365,7 +365,7 @@ mod native {
         Ok(value)
     }
 
-    fn open(path: &str, ancestor: bool) -> Result<(File, bool)> {
+    pub(in crate::wsl) fn open(path: &str, ancestor: bool) -> Result<(File, bool)> {
         // Deny directory writes and deletion while descending. WSL may have
         // an active writer on the final file, whose identity we also pin.
         let file = OpenOptions::new()
@@ -391,7 +391,7 @@ mod native {
         Ok((file, mount))
     }
 
-    fn owner(file: &File) -> Option<String> {
+    pub(in crate::wsl) fn owner(file: &File) -> Option<String> {
         let mut token = null_mut();
         let mut buf = [0usize; 128];
         let mut len = 0;

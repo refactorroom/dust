@@ -7,6 +7,8 @@ mod helper;
 #[cfg(any(windows, test))]
 mod inventory;
 #[cfg(any(windows, test))]
+mod maintenance;
+#[cfg(any(windows, test))]
 mod report;
 #[cfg(any(windows, test))]
 pub(crate) mod review;
