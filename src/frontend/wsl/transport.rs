@@ -214,7 +214,10 @@ fn collect(
     for name in names.iter().filter(|n| seen.insert(*n)) {
         let mut g = Group::new(name);
         match launch(name, Request::scan(1)) {
-            Ok(Some((Reply::Preview { .. } | Reply::Outcome { .. }, _))) => {
+            Ok(Some((
+                Reply::Storage { .. } | Reply::Preview { .. } | Reply::Outcome { .. },
+                _,
+            ))) => {
                 g.status = "unavailable";
                 g.warnings.push("Unexpected WSL reply".into());
             }

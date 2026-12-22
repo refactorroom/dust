@@ -1,4 +1,7 @@
-use super::{disk::Observation, wire::display_text};
+use super::{
+    disk::Observation,
+    wire::{display_text, Reply, Request, PROTOCOL, VERSION},
+};
 use anyhow::{ensure, Result};
 use serde::Serialize;
 use std::io::Write;
@@ -155,11 +158,146 @@ pub(super) fn emit(report: &Report, json: bool, mut out: impl Write) -> Result<(
     Ok(())
 }
 
+fn inspect_guest(
+    approved: bool,
+    request: impl FnOnce(Request) -> Result<Reply>,
+) -> Result<dust::WslUsage> {
+    ensure!(approved, "Linux inspection declined");
+    match request(Request::Storage {
+        protocol: PROTOCOL,
+        version: VERSION.into(),
+        seq: 1,
+    })? {
+        Reply::Storage { usage, .. } => Ok(usage),
+        Reply::Error { message, .. } => anyhow::bail!("{message}"),
+        _ => anyhow::bail!("Unexpected storage reply"),
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn guest(d: &super::inventory::Distro, approved: bool) -> Result<dust::WslUsage> {
+    inspect_guest(approved, |request| {
+        let mut session = super::transport::Session::open(d, approved)?;
+        session.verify(&d.name)?;
+        let reply = session.exchange(request)?;
+        ensure!(
+            session.registration == super::inventory::registration(&d.name)?,
+            "WSL registration changed"
+        );
+        Ok(reply)
+    })
+}
+
+fn show_guest(result: Result<dust::WslUsage>, mut out: impl Write) -> Result<()> {
+    let usage = match result {
+        Ok(usage) => usage,
+        Err(error) => {
+            writeln!(
+                out,
+                "Linux root, Trash and caches unknown. Warning {}",
+                display_text(&format!("{error:#}"))
+            )?;
+            return Err(anyhow::anyhow!("Incomplete Linux inspection"));
+        }
+    };
+    for (label, value) in [
+        ("Linux root used", usage.root_used_bytes),
+        ("Trash", usage.trash_bytes),
+        ("Developer caches", usage.cache_bytes),
+    ] {
+        writeln!(
+            out,
+            "{label} {}",
+            value
+                .map(crate::ui::format_bytes)
+                .unwrap_or_else(|| "unknown".into())
+        )?;
+    }
+    for (name, n) in usage.trash {
+        writeln!(
+            out,
+            "Trash item {}  {}",
+            display_text(&name),
+            crate::ui::format_bytes(n)
+        )?;
+    }
+    for warning in usage.warnings {
+        writeln!(out, "Warning {}", display_text(&warning))?;
+    }
+    writeln!(out,"These figures may overlap. Manage Trash separately. Discarding free blocks can make deleted data unrecoverable.")?;
+    ensure!(
+        usage.root_used_bytes.is_some()
+            && usage.trash_bytes.is_some()
+            && usage.cache_bytes.is_some(),
+        "Incomplete Linux inspection"
+    );
+    Ok(())
+}
+
+#[cfg(windows)]
+fn offer(row: &Observation) -> Result<()> {
+    use super::inventory;
+    use std::io::{stdin, stdout};
+    let mut out = stdout().lock();
+    writeln!(
+        out,
+        "Inspect Linux storage? This may start {}. [y/N]",
+        display_text(&row.name)
+    )?;
+    out.flush()?;
+    let mut answer = String::new();
+    stdin().read_line(&mut answer)?;
+    if !answer.trim().eq_ignore_ascii_case("y") {
+        writeln!(out, "Linux storage unknown. Inspection declined.")?;
+        return Ok(());
+    }
+    let inspect = || {
+        let binding = row
+            .binding
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Unverified host registration"))?;
+        let d = inventory::select(&inventory::list()?, &row.name)?;
+        ensure!(
+            binding.registration_id == inventory::registration(&d.name)?,
+            "WSL registration changed"
+        );
+        let usage = guest(&d, true)?;
+        ensure!(
+            binding.registration_id == inventory::registration(&d.name)?,
+            "WSL registration changed"
+        );
+        Ok(usage)
+    };
+    writeln!(out, "Review caches with dust wsl review --distro <name>")?;
+    show_guest(inspect(), out)
+}
+
 #[cfg(windows)]
 pub(super) fn run(name: Option<&str>, preview: bool, json: bool) -> Result<()> {
     use anyhow::Context;
     match super::disk::inspect(name) {
-        Ok(rows) => emit(&report(&rows, preview), json, std::io::stdout().lock()),
+        Ok(rows) => {
+            use std::io::{self, IsTerminal};
+            let mut report = report(&rows, preview);
+            if let [row] = rows.as_slice() {
+                if name.is_some()
+                    && !preview
+                    && !json
+                    && io::stdin().is_terminal()
+                    && io::stdout().is_terminal()
+                    && io::stderr().is_terminal()
+                {
+                    report.distributions[0]
+                        .warnings
+                        .retain(|w| w != "guest_not_requested");
+                    render(&report, io::stdout().lock())?;
+                    offer(row)?;
+                    ensure!(report.complete, "Incomplete WSL storage observation");
+                    return Ok(());
+                }
+            }
+            emit(&report, json, io::stdout().lock())
+        }
         Err(error) => {
             if json {
                 let mut failed = report(&[], preview);
@@ -226,6 +364,58 @@ pub(super) fn difference(before: &Sample, after: &Sample) -> Delta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reclaim_guest() {
+        #[derive(Default)]
+        struct Fake {
+            launches: usize,
+            execute_count: usize,
+        }
+        let mut declined = Fake::default();
+        assert!(inspect_guest(false, |_| {
+            declined.launches += 1;
+            unreachable!()
+        })
+        .is_err());
+        assert_eq!(declined.launches, 0);
+        let mut session = Fake::default();
+        let usage = inspect_guest(true, |request| {
+            session.launches += 1;
+            if matches!(request, Request::Execute { .. }) {
+                session.execute_count += 1;
+            }
+            assert!(matches!(request, Request::Storage { seq: 1, .. }));
+            Ok(Reply::Storage {
+                protocol: 1,
+                version: VERSION.into(),
+                seq: 1,
+                uid: 1000,
+                username: "tester".into(),
+                usage: dust::WslUsage {
+                    root_used_bytes: Some(4096),
+                    warnings: vec!["trash_unknown".into()],
+                    ..Default::default()
+                },
+            })
+        })
+        .unwrap();
+        assert_eq!(usage.root_used_bytes, Some(4096));
+        assert_eq!(usage.trash_bytes, None);
+        assert_eq!(session.execute_count, 0);
+        for reason in [
+            "Missing helper",
+            "WSL registration changed",
+            "Invalid reply",
+        ] {
+            let mut out = vec![];
+            assert!(
+                show_guest(inspect_guest(true, |_| anyhow::bail!("{reason}")), &mut out).is_err()
+            );
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("unknown") && text.contains(reason));
+        }
+    }
 
     fn sample() -> Sample {
         Sample {

@@ -64,21 +64,125 @@ pub(crate) fn launcher(path: &Path) -> io::Result<std::path::PathBuf> {
     Err(io::Error::other("too many launcher links"))
 }
 
+fn config() -> io::Result<crate::DustConfig> {
+    let path = crate::default_config_path()
+        .ok_or_else(|| io::Error::other("missing WSL configuration directory"))?;
+    let config = match local(&path) {
+        Ok(()) if path.is_file() => crate::load_config_from(&path).map_err(io::Error::other)?,
+        Ok(()) => return Err(io::Error::other("invalid WSL configuration file")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => crate::DustConfig::default(),
+        Err(e) => return Err(e),
+    };
+    Ok(config)
+}
+
 impl Plan {
     /// Inspect distribution-local global caches using the Linux user's pins.
     pub fn wsl_globals(cancel: &AtomicBool) -> io::Result<(Plan, ScanReport)> {
         let home = crate::providers::home(Some(&local))?;
-        let path = crate::default_config_path()
-            .ok_or_else(|| io::Error::other("missing WSL configuration directory"))?;
-        let config = match local(&path) {
-            Ok(()) if path.is_file() => crate::load_config_from(&path).map_err(io::Error::other)?,
-            Ok(()) => return Err(io::Error::other("invalid WSL configuration file")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => crate::DustConfig::default(),
-            Err(e) => return Err(e),
-        };
+        let config = config()?;
         let (plan, report) = Self::measured_globals(cancel, &home, Some(&local));
         Ok((plan.with_exclusions(&config.exclude), report))
     }
+}
+
+fn root_used() -> Option<u64> {
+    let mut stats = std::mem::MaybeUninit::uninit();
+    // SAFETY: the root string is NUL terminated and statvfs initializes stats on success.
+    let stats = unsafe {
+        if libc::statvfs(c"/".as_ptr(), stats.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stats.assume_init()
+    };
+    let unit = u64::from(stats.f_frsize);
+    (unit != 0)
+        .then_some(stats.f_blocks.checked_sub(stats.f_bfree)?)?
+        .checked_mul(unit)
+}
+
+fn trash_usage(
+    path: &Path,
+    pins: &[std::path::PathBuf],
+    cancel: &AtomicBool,
+) -> Option<(u64, Vec<(String, u64)>)> {
+    if pins
+        .iter()
+        .any(|pin| path.starts_with(pin) || pin.starts_with(path))
+    {
+        return None;
+    }
+    match local(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some((0, vec![])),
+        Ok(()) if path.is_dir() => (),
+        _ => return None,
+    }
+    let mut files = std::collections::HashSet::new();
+    let mut totals = std::collections::BTreeMap::new();
+    let mut bytes = Some(0u64);
+    let errors = crate::walk::guarded(path, cancel, Some(&local), |p, meta| {
+        if meta.is_file() {
+            bytes = bytes.and_then(|sum| {
+                if !files.insert(crate::measure::identity(p, meta).ok()?) {
+                    return Some(sum);
+                }
+                let total = sum.checked_add(meta.len())?;
+                let name = p.strip_prefix(path).ok()?.iter().next()?;
+                *totals.entry(name.to_owned()).or_insert(0u64) += meta.len();
+                Some(total)
+            });
+        }
+        meta.is_dir()
+    });
+    if !errors.is_empty() || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let mut entries: Vec<_> = totals
+        .into_iter()
+        .map(|(name, n)| (name.to_string_lossy().into_owned(), n))
+        .collect();
+    entries.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    entries.truncate(10);
+    Some((bytes?, entries))
+}
+
+/// Inspect the Linux root and current user's local data without changing files.
+pub fn wsl_usage(cancel: &AtomicBool) -> io::Result<crate::WslUsage> {
+    let mut usage = crate::WslUsage {
+        root_used_bytes: root_used(),
+        ..Default::default()
+    };
+    if let Ok((plan, report)) = Plan::wsl_globals(cancel) {
+        if !report.cancelled
+            && report.warnings.is_empty()
+            && plan.targets.iter().all(|t| t.snapshot.is_ok())
+        {
+            usage.cache_bytes = report.rows.iter().try_fold(0u64, |sum, r| {
+                sum.checked_add(r.complete.then_some(r.bytes?)?)
+            });
+        }
+    }
+    if let (Ok(_), Ok(cfg), Some(data)) = (
+        crate::providers::home(Some(&local)),
+        config(),
+        dirs::data_local_dir(),
+    ) {
+        if let Some((bytes, entries)) = trash_usage(&data.join("Trash/files"), &cfg.exclude, cancel)
+        {
+            usage.trash_bytes = Some(bytes);
+            usage.trash = entries;
+        }
+    }
+    for (metric, value) in [
+        ("root", usage.root_used_bytes),
+        ("trash", usage.trash_bytes),
+        ("cache", usage.cache_bytes),
+    ] {
+        if value.is_none() {
+            usage.warnings.push(format!("{metric}_incomplete"));
+        }
+    }
+    Ok(usage)
 }
 
 #[cfg(test)]
@@ -86,6 +190,25 @@ mod tests {
     use super::*;
     use crate::{measure, policy, providers::Candidate, walk, ScanReport, Target};
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn reclaim_guest_trash() {
+        let tmp = tempfile::tempdir().unwrap();
+        if local(tmp.path()).is_err() {
+            return;
+        }
+        let trash = tmp.path().join("files");
+        let cancel = AtomicBool::new(false);
+        let usage = || trash_usage(&trash, &[], &cancel);
+        assert_eq!(usage(), Some((0, vec![])));
+        fs::create_dir(&trash).unwrap();
+        fs::write(trash.join("a"), b"123").unwrap();
+        fs::hard_link(trash.join("a"), trash.join("b")).unwrap();
+        assert_eq!(usage().unwrap().0, 3);
+        assert!(trash_usage(&trash, &[trash.join("a")], &cancel).is_none());
+        std::os::unix::fs::symlink("/", trash.join("link")).unwrap();
+        assert!(usage().is_none());
+    }
 
     #[test]
     fn wsl_mount_boundary() {
