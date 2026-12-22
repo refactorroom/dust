@@ -10,11 +10,18 @@ pub(super) struct Distro {
 
 #[cfg(windows)]
 pub(super) fn list() -> Result<Vec<Distro>> {
+    Ok(list_with_legacy()?.0)
+}
+
+#[cfg(windows)]
+pub(super) fn list_with_legacy() -> Result<(Vec<Distro>, HashSet<String>)> {
     list_from(&executable()?)
 }
 
 #[cfg(windows)]
 pub(super) fn executable() -> Result<std::path::PathBuf> {
+    #[cfg(test)]
+    WSL_RESOLUTIONS.set(WSL_RESOLUTIONS.get() + 1);
     let root = std::env::var_os("SystemRoot").context("Windows system directory is unavailable")?;
     let root = Path::new(&root);
     ensure!(
@@ -34,10 +41,11 @@ pub(super) fn executable() -> Result<std::path::PathBuf> {
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static WSL_RESOLUTIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static INVENTORY_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-fn list_from(exe: &Path) -> Result<Vec<Distro>> {
+fn list_from(exe: &Path) -> Result<(Vec<Distro>, HashSet<String>)> {
     #[cfg(test)]
     INVENTORY_CALLS.set(INVENTORY_CALLS.get() + 1);
 
@@ -56,10 +64,19 @@ fn list_from(exe: &Path) -> Result<Vec<Distro>> {
     };
     let all = query(&["--list", "--verbose"])?;
     let running = query(&["--list", "--running", "--quiet"])?;
-    parse_list(&all, &running)
+    parse_with_legacy(&all, &running)
 }
 
-pub(super) fn parse_list(all: &[u8], running: &[u8]) -> Result<Vec<Distro>> {
+#[cfg(test)]
+fn parse_list(all: &[u8], running: &[u8]) -> Result<Vec<Distro>> {
+    Ok(parse_with_legacy(all, running)?.0)
+}
+
+pub(super) fn parse_with_legacy(
+    all: &[u8],
+    running: &[u8],
+) -> Result<(Vec<Distro>, HashSet<String>)> {
+    let mut legacy = HashSet::new();
     let all = decode(all).context("Invalid encoding in WSL distribution list")?;
     let running = decode(running).context("Invalid encoding in WSL running list")?;
     let mut running_names = HashSet::new();
@@ -110,7 +127,10 @@ pub(super) fn parse_list(all: &[u8], running: &[u8]) -> Result<Vec<Distro>> {
                     running,
                 });
             }
-            "1" | "2" => {}
+            "1" => {
+                legacy.insert(name.to_owned());
+            }
+            "2" => {}
             _ => bail!(
                 "Unrecognized WSL version {} for {}",
                 display_text(version),
@@ -122,7 +142,7 @@ pub(super) fn parse_list(all: &[u8], running: &[u8]) -> Result<Vec<Distro>> {
         running_names.is_empty(),
         "WSL running names do not match the distribution list"
     );
-    Ok(distros)
+    Ok((distros, legacy))
 }
 
 fn columns(row: &str) -> Result<[&str; 3]> {
@@ -171,7 +191,7 @@ pub(super) fn select(ds: &[Distro], name: &str) -> Result<Distro> {
 // Lxss registrations are per Windows user. Names can be reused after unregistering.
 #[cfg(windows)]
 pub(super) fn registration(name: &str) -> Result<String> {
-    let registrations = registrations()?;
+    let registrations = registrations(&HashSet::new())?;
     let mut found = registrations.into_iter().filter(|reg| reg.name == name);
     let registration = found.next().context("Cannot verify WSL registration")?;
     ensure!(found.next().is_none(), "Ambiguous WSL registration");
@@ -181,11 +201,40 @@ pub(super) fn registration(name: &str) -> Result<String> {
 pub(super) struct Registration {
     pub name: String,
     pub id: String,
-    pub path: Option<String>,
+    // Ok(None) is a confirmed WSL 1 registration without an explicit disk.
+    pub path: Result<Option<String>>,
+}
+
+pub(super) fn disk_path(
+    legacy: bool,
+    base: Result<Option<String>>,
+    file: Result<Option<String>>,
+) -> Result<Option<String>> {
+    let file = file?;
+    if legacy && file.is_none() {
+        return Ok(None);
+    }
+    let base = base?.context("Missing BasePath")?;
+    let file = file.as_deref().unwrap_or("ext4.vhdx");
+    let drive = base.strip_prefix(r"\\?\").unwrap_or(&base);
+    ensure!(
+        drive
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && drive.get(1..3) == Some(r":\"),
+        "Invalid absolute BasePath"
+    );
+    ensure!(!file.contains(['/', '\\', ':']), "Invalid disk name");
+    Ok(Some(format!(
+        r"{}\{}",
+        base.strip_suffix('\\').unwrap_or(&base),
+        file
+    )))
 }
 
 #[cfg(windows)]
-pub(super) fn registrations() -> Result<Vec<Registration>> {
+pub(super) fn registrations(legacy: &HashSet<String>) -> Result<Vec<Registration>> {
     use std::ptr::{null, null_mut};
     use windows_sys::{
         core::w,
@@ -275,17 +324,11 @@ pub(super) fn registrations() -> Result<Vec<Registration>> {
             .ok()
             .flatten()
             .unwrap_or_default();
-        let path = (|| -> Result<String> {
-            let base = read(w!("BasePath"))?.context("Missing BasePath")?;
-            let file = read(w!("VhdFileName"))?.unwrap_or_else(|| "ext4.vhdx".into());
-            ensure!(!file.contains(['/', '\\', ':']), "Invalid disk name");
-            Ok(format!(
-                r"{}\{}",
-                base.strip_suffix('\\').unwrap_or(&base),
-                file
-            ))
-        })()
-        .ok();
+        let path = disk_path(
+            legacy.contains(&name),
+            read(w!("BasePath")),
+            read(w!("VhdFileName")),
+        );
         registrations.push(Registration {
             id: String::from_utf16(&id[..len as usize])?,
             name,

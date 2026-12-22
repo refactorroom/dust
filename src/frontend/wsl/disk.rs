@@ -96,13 +96,27 @@ fn observe(
     // Include excluded owners even for a single requested distribution.
     let probes: Vec<_> = regs
         .iter()
-        .map(|r| {
-            let path = local_path(r.path.as_deref()?).ok()?;
-            let p = host.probe(path).ok()?;
-            (p.sample.file_id == p.after_id).then_some(p)
+        .map(|r| -> Result<Option<Probe>> {
+            let Some(path) = r.path.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))? else {
+                return Ok(None);
+            };
+            let p = host.probe(local_path(path)?)?;
+            ensure!(
+                p.sample.file_id == p.after_id,
+                "Disk identity changed during sampling"
+            );
+            Ok(Some(p))
         })
         .collect();
-    let incomplete = probes.iter().any(Option::is_none)
+    let incomplete = probes.iter().any(Result::is_err)
+        || regs.iter().any(|r| {
+            matches!(r.path, Ok(None))
+                && regs
+                    .iter()
+                    .filter(|other| other.name.eq_ignore_ascii_case(&r.name))
+                    .count()
+                    != 1
+        })
         || regs.iter().any(|r| r.name.is_empty())
         || ds.iter().any(|d| !regs.iter().any(|r| r.name == d.name));
     let mut rows = Vec::new();
@@ -123,7 +137,7 @@ fn observe(
         if let (Some((idx, r)), None) = (matches.next(), matches.next()) {
             if r.name != d.name {
                 row.blockers.push("registration_unknown".into());
-            } else if let Some(p) = &probes[idx] {
+            } else if let Ok(Some(p)) = &probes[idx] {
                 let sample = &p.sample;
                 row.volume.clone_from(&p.volume);
                 row.sample = Some(sample.clone());
@@ -135,6 +149,7 @@ fn observe(
                 }
                 if probes
                     .iter()
+                    .flatten()
                     .flatten()
                     .filter(|other| {
                         other.sample.file_id == sample.file_id
@@ -174,8 +189,12 @@ fn observe(
                     None => row.blockers.push("attachment_unknown".into()),
                     Some(false) => (),
                 }
-            } else {
+            } else if let Err(error) = &probes[idx] {
                 row.blockers.push("inaccessible_disk".into());
+                row.warnings
+                    .push(super::wire::display_text(&format!("{error:#}")));
+            } else {
+                row.blockers.push("registration_unknown".into());
             }
         } else {
             row.blockers.push("registration_unknown".into());
@@ -187,11 +206,11 @@ fn observe(
 
 #[cfg(windows)]
 pub(super) fn inspect(name: Option<&str>) -> Result<Vec<Observation>> {
-    let ds = inventory::list()?;
+    let (ds, legacy) = inventory::list_with_legacy()?;
     let regs = if ds.is_empty() {
         Vec::new()
     } else {
-        inventory::registrations()?
+        inventory::registrations(&legacy)?
     };
     observe(&ds, &regs, name, &mut native::Windows)
 }
@@ -558,7 +577,6 @@ mod tests {
     use super::*;
     #[derive(Default)]
     struct Fake {
-        guest_launches: usize,
         replaced: bool,
         reparse: bool,
         visited: Vec<String>,
@@ -589,30 +607,39 @@ mod tests {
         Registration {
             id: name.into(),
             name: name.into(),
-            path: Some(format!(r"D:\{name}\ext4.vhdx")),
+            path: Ok(Some(format!(r"D:\{name}\ext4.vhdx"))),
         }
     }
     #[test]
     fn reclaim_disk_binding() {
         let mut observer = Fake::default();
-        let ds = || {
-            inventory::parse_list(b"NAME  STATE  VERSION\nUbuntu  Stopped  2\nDenied  Running  2\ndocker-desktop  Running  2\nLegacy  Stopped  1", b"Denied\ndocker-desktop").unwrap()
+        let (eligible, legacy_names) = {
+            inventory::parse_with_legacy(b"NAME  STATE  VERSION\nUbuntu  Stopped  2\nDenied  Running  2\ndocker-desktop  Running  2\nLegacy  Stopped  1", b"Denied\ndocker-desktop").unwrap()
         };
-        let rows = observe(&ds(), &[reg("Ubuntu"), reg("Denied")], None, &mut observer).unwrap();
+        assert!(legacy_names.contains("Legacy"));
+        let ds = eligible;
+        let rows = observe(&ds, &[reg("Ubuntu"), reg("Denied")], None, &mut observer).unwrap();
         assert_eq!(rows.len(), 2);
+        assert!(rows[1].warnings.iter().any(|w| w.contains("access denied")));
+        let default_path =
+            |base: &str| inventory::disk_path(false, Ok(Some(base.into())), Ok(None));
+        assert!(default_path("C:").is_err());
+        assert!(default_path(r"\\?\C:").is_err());
+        assert_eq!(default_path(r"C:\").unwrap().unwrap(), r"C:\ext4.vhdx");
         assert!(rows[1].sample.is_none());
+        assert!(rows[0].blockers.iter().any(|b| b == "ownership_unknown"));
         let mounted = rows.into_iter().next().unwrap();
         assert_eq!(mounted.sample.as_ref().unwrap().allocated_bytes, Some(4096));
         assert_eq!(mounted.sample.unwrap().volume_id, "volume-D");
         assert_eq!(mounted.volume, "D:");
         let regs = [reg("Ubuntu"), reg("docker-desktop")];
-        let single_requested = observe(&ds(), &regs, Some("Ubuntu"), &mut observer)
+        let single_requested = observe(&ds, &regs, Some("Ubuntu"), &mut observer)
             .unwrap()
             .remove(0);
         assert!(single_requested.blockers.iter().any(|b| b == "shared_disk"));
         assert!(single_requested.binding.is_none());
         for name in ["docker-desktop", "Legacy", "ubuntu"] {
-            assert!(observe(&ds(), &regs, Some(name), &mut observer).is_err());
+            assert!(observe(&ds, &regs, Some(name), &mut observer).is_err());
         }
         assert!(observe(&[], &[], None, &mut observer).unwrap().is_empty());
         assert_eq!(allocation(true, 1 << 30, None), None);
@@ -625,7 +652,24 @@ mod tests {
         ] {
             assert!(local_path(bad).is_err());
         }
-        let healthy = observe(&ds()[..1], &[reg("Ubuntu")], None, &mut observer)
+        let mut legacy = reg("Legacy");
+        legacy.path = inventory::disk_path(
+            legacy_names.contains(&legacy.name),
+            Ok(Some(r"D:\Legacy".into())),
+            Ok(None),
+        );
+        assert!(legacy.path.as_ref().unwrap().is_none());
+        assert_eq!(
+            inventory::disk_path(
+                true,
+                Ok(Some(r"D:\Legacy".into())),
+                Ok(Some("alias.vhdx".into()))
+            )
+            .unwrap()
+            .as_deref(),
+            Some(r"D:\Legacy\alias.vhdx")
+        );
+        let healthy = observe(&ds[..1], &[reg("Ubuntu"), legacy], None, &mut observer)
             .unwrap()
             .remove(0);
         assert!(healthy.binding.is_some());
@@ -634,7 +678,7 @@ mod tests {
             observer.reparse = reparse;
             observer.replaced = !reparse;
             assert!(
-                observe(&ds(), &regs, Some("Ubuntu"), &mut observer).unwrap()[0]
+                observe(&ds, &regs, Some("Ubuntu"), &mut observer).unwrap()[0]
                     .sample
                     .is_none()
             );
@@ -642,6 +686,6 @@ mod tests {
         let mounts = [r"C:\Disks\".to_owned(), r"D:\".to_owned()];
         assert_eq!(mount_label(r"C:\Disks\", &mounts).unwrap(), "D:");
         assert!(mount_label(r"C:\Junction\", &mounts).is_err());
-        assert_eq!(observer.guest_launches, 0);
+        assert_eq!(inventory::WSL_RESOLUTIONS.get(), 0);
     }
 }
