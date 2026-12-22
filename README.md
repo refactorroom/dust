@@ -116,6 +116,18 @@ Review starts with all rows clear. Enter a displayed `group.id` to toggle a row,
 
 WSL inspection covers eligible local Go, Cargo, Node and Python caches. Project traversal and unattended cleanup are excluded. Check history for attempted actions and logical bytes. A move to Trash makes no promise of Windows disk savings. If an outcome is uncertain, inspect the files and history before any new review.
 
+### WSL disk storage on Windows
+
+```powershell
+dust wsl storage
+dust wsl storage --distro Ubuntu --json
+dust wsl reclaim --distro Ubuntu --dry-run
+```
+
+Storage shows the distribution state, physical Windows volume, allocated VHDX space and sample time. Free space belongs to the whole volume, even when several distributions share it. Terminal sizes use IEC units such as GiB. Add `--json` to either read-only command for byte counts and `null` for unknown measurements.
+
+The preview checks offline readiness without starting Linux or installing a helper. A running distribution, an attached disk or unknown ownership prevents reclaim. Exit 1 indicates incomplete measurements or a blocked preview. Live compaction is disabled. Save work and verify a backup before maintenance. Stopping WSL interrupts workloads, and discarding free blocks can make deleted data unrecoverable. Disk allocation alone cannot predict savings.
+
 ## Read-only inspection
 
 Run `dust scan` for a plain report of all supported global scan providers. Use the binary in `target/release` after a source build. Nothing in the report can be cleaned from this command.

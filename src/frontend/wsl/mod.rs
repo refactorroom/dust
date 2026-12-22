@@ -36,6 +36,15 @@ use args::Command;
 #[cfg(windows)]
 pub fn run(args: Args) -> anyhow::Result<()> {
     match args.command {
+        Command::Storage { distro, json } => storage::run(distro.as_deref(), false, json)?,
+        Command::Reclaim {
+            distro,
+            dry_run,
+            json,
+        } => {
+            anyhow::ensure!(dry_run, "Live reclaim is unavailable. Use --dry-run.");
+            storage::run(Some(&distro), true, json)?;
+        }
         Command::Setup { distro } => {
             let selected = inventory::select(&inventory::list()?, &distro)?;
             let bundle = std::env::current_exe()?.with_file_name("helpers");

@@ -113,7 +113,9 @@ fn native_commands_ignore_inaccessible_and_available_wsl() {
         &source,
         r#"
 fn main() {
-    std::fs::write("called", b"").unwrap();
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().append(true).create(true).open("called").unwrap();
+    writeln!(file, "{}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")).unwrap();
     if std::env::args().any(|arg| arg == "--verbose") {
         println!("NAME    STATE    VERSION\nUbuntu  Running  2");
     } else {
@@ -135,6 +137,66 @@ fn main() {
     assert!(list.status.success(), "{list:?}");
     assert!(String::from_utf8_lossy(&list.stdout).contains("Ubuntu\trunning"));
     std::fs::remove_file(home.join("called")).unwrap();
+    let live = dust(home, &["wsl", "reclaim", "--distro", "Ubuntu"]);
+    assert_eq!(live.status.code(), Some(1));
+    for args in [
+        &["wsl", "storage", "--json"][..],
+        &[
+            "wsl",
+            "reclaim",
+            "--distro",
+            "Ubuntu",
+            "--dry-run",
+            "--json",
+        ],
+    ] {
+        let out = dust(home, args);
+        let _: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(home.join("called")).unwrap(),
+            "--list --verbose\n--list --running --quiet\n"
+        );
+        std::fs::remove_file(home.join("called")).unwrap();
+    }
+    let unknown = dust(home, &["wsl", "storage", "--distro", "Missing", "--json"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    assert!(!unknown.stderr.is_empty());
+    let json: serde_json::Value = serde_json::from_slice(&unknown.stdout).unwrap();
+    assert_eq!(json["complete"], false);
+    std::fs::remove_file(home.join("called")).unwrap();
     check_native(home);
     assert!(!home.join("called").exists());
+}
+
+#[test]
+fn reclaim_cli_contract() {
+    #[cfg(not(windows))]
+    let parse = |argv: &[&str]| {
+        <args::Args as clap::Args>::augment_args(clap::Command::new("wsl"))
+            .try_get_matches_from(std::iter::once("wsl").chain(argv.iter().copied()))
+    };
+    #[cfg(windows)]
+    let tmp = tempfile::tempdir().unwrap();
+    #[cfg(windows)]
+    let parse = |argv: &[&str]| {
+        let out = dust(tmp.path(), &[&["wsl"][..], argv].concat());
+        if out.status.code() == Some(2) {
+            Err(())
+        } else {
+            Ok(())
+        }
+    };
+    assert!(parse(&["storage", "--json"]).is_ok());
+    assert!(parse(&["reclaim", "--distro", "Ubuntu", "--dry-run", "--json"]).is_ok());
+    assert!(parse(&["reclaim", "--distro", "Ubuntu", "--json"]).is_err());
+    assert!(parse(&["reclaim", "--distro", "A", "--distro", "B"]).is_err());
+    assert!(parse(&["reclaim"]).is_err());
+    for cmd in ["storage", "reclaim"] {
+        for name in ["", " ", "..", "./Ubuntu", r"C:\Ubuntu"] {
+            assert!(parse(&[cmd, "--distro", name]).is_err());
+        }
+        for flag in ["--yes", "--all", "--projects", "--delete"] {
+            assert!(parse(&[cmd, "--distro", "Ubuntu", flag]).is_err());
+        }
+    }
 }
