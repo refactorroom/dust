@@ -11,6 +11,8 @@ pub(crate) mod review;
 #[cfg(any(windows, test))]
 mod setup;
 #[cfg(any(windows, test))]
+mod storage;
+#[cfg(any(windows, test))]
 mod transport;
 mod wire;
 
