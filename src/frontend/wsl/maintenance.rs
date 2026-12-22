@@ -237,8 +237,17 @@ fn record(events: &mut BTreeMap<String, Event>, e: Event) -> Result<()> {
             && e.authorized_stages.contains(&e.action),
         "Invalid maintenance record"
     );
+    // The user already completed manual preparation. It cannot be dispatched
+    // or reconciled as a privileged operation.
+    ensure!(
+        (e.action == Action::ManualTrim) == (e.phase == Phase::UserReported),
+        "Invalid manual maintenance report"
+    );
     match events.get(&e.operation_id) {
-        None => ensure!(e.phase == Phase::Pending, "Unknown operation"),
+        None => ensure!(
+            matches!(e.phase, Phase::Pending | Phase::UserReported),
+            "Unknown operation"
+        ),
         Some(old) => ensure!(
             old.phase == Phase::Pending && e.phase != Phase::Pending && old.same_operation(&e),
             "Invalid maintenance transition"
@@ -440,6 +449,22 @@ fn private(file: &File) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reclaim_consent_manual_record() {
+        let mut records = BTreeMap::new();
+        let trim = Event::new(&target(), "manual".into(), Action::ManualTrim);
+        let compact = Event::new(&target(), "compact".into(), Action::Compact);
+        assert!(record(&mut records, trim.clone()).is_err());
+        assert!(record(&mut records, trim.terminal(Phase::Completed)).is_err());
+        let report = trim.terminal(Phase::UserReported);
+        record(&mut records, report.clone()).unwrap();
+        assert!(record(&mut records, report).is_err());
+        assert!(record(&mut records, compact.terminal(Phase::Completed)).is_err());
+        assert!(record(&mut records, compact.terminal(Phase::UserReported)).is_err());
+        record(&mut records, compact.clone()).unwrap();
+        assert!(record(&mut records, compact.terminal(Phase::UserReported)).is_err());
+    }
 
     #[test]
     fn reclaim_journal_volume_path() {
