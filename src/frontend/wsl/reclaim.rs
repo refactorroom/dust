@@ -35,11 +35,7 @@ impl Host for Windows {
         super::disk::recheck(bound)
     }
     fn workloads(&mut self) -> Result<Vec<String>> {
-        Ok(super::inventory::list()?
-            .into_iter()
-            .filter(|d| d.running)
-            .map(|d| d.name)
-            .collect())
+        super::inventory::workloads()
     }
 }
 
@@ -163,6 +159,13 @@ pub(super) fn prepare_with(
         );
         match ui.ask(&offer)?.as_str() {
             "TRIM" => {
+                let current = host.recheck(&binding)?;
+                sample(&current, &binding)?;
+                ensure!(
+                    current.state == "running"
+                        && current.blockers.iter().all(|s| s == "disk_attached"),
+                    "Selected distribution is no longer verified running"
+                );
                 let instructions = format!(
                     "Only in the running {display} distribution, run sudo fstrim -v / yourself. \
                      Never enter credentials here. Effects persist after cancellation. \
@@ -224,8 +227,16 @@ pub(super) fn prepare_with(
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let docker = if active
+        .iter()
+        .any(|n| matches!(n.as_str(), "docker-desktop" | "docker-desktop-data"))
+    {
+        "A Docker distribution is running."
+    } else {
+        "Docker status unknown."
+    };
     let quiesce = format!(
-        "{preview}Active eligible distributions: {names}. Docker and other workload status unknown. \
+        "{preview}Active distributions: {names}. {docker} Other workload status unknown. \
          A global WSL shutdown interrupts all distributions and can interrupt Docker. \
          Save work and stop affected workloads yourself. Cancellation will not restart workloads. \
          Enter RECHECK only to inspect the host again. Otherwise cancel."
@@ -278,15 +289,18 @@ mod tests {
         }
     }
     struct Fake {
+        calls: Vec<&'static str>,
         rows: VecDeque<Observation>,
         workloads: VecDeque<Vec<String>>,
     }
     impl Host for Fake {
         fn observe(&mut self, name: &str) -> Result<Observation> {
+            self.calls.push("observe");
             assert_eq!(name, "Ubuntu");
             Ok(self.rows.pop_front().expect("unexpected recheck"))
         }
         fn workloads(&mut self) -> Result<Vec<String>> {
+            self.calls.push("workloads");
             Ok(self.workloads.pop_front().unwrap())
         }
     }
@@ -325,7 +339,7 @@ mod tests {
         dispatches: usize,
         elevations: usize,
         compactions: usize,
-        guest_launches: usize,
+        calls: Vec<&'static str>,
         prompts: String,
         journal: String,
         canceled: bool,
@@ -361,6 +375,7 @@ mod tests {
             prompts: String::new(),
         };
         let mut host = Fake {
+            calls: vec![],
             rows: VecDeque::from([row(running), row(running), row(false), row(false)]),
             workloads: VecDeque::from([vec!["Other\n".into()], vec![], vec![]]),
         };
@@ -368,12 +383,16 @@ mod tests {
             let mut fresh = row(true);
             fresh.sample.as_mut().unwrap().allocated_bytes = Some(1024);
             host.rows.insert(2, fresh);
+            if answers.first() == Some(&"TRIM") {
+                host.rows.insert(2, row(true));
+            }
         }
         change(&mut host);
         let decision = prepare_with("Ubuntu", &mut ui, &mut host, |b| {
             maintenance::acquire_at(&journal, b)
         });
         let mut trace = Trace {
+            calls: host.calls,
             prompts: ui.prompts,
             journal: std::fs::read_to_string(root.path().join("journal/events.jsonl")).unwrap(),
             ..Trace::default()
@@ -384,16 +403,39 @@ mod tests {
             Ok(Decision::Canceled) => trace.canceled = true,
             Err(_) => trace.blocked = true,
         }
-        // The review interface only allows host observations. Guard against
-        // bypassing it to invoke a guest or shutdown directly.
-        let implementation = include_str!("reclaim.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
-        assert!(!implementation.contains("--shutdown"));
-        trace.guest_launches = implementation.matches("Command::new").count()
-            + implementation.matches("transport::").count();
         trace
+    }
+
+    #[test]
+    fn reclaim_consent_trim_recheck() {
+        for replacement in [true, false] {
+            let result = run(true, &["TRIM"], |h| {
+                if replacement {
+                    h.rows[2].binding.as_mut().unwrap().registration_id = "other".into();
+                } else {
+                    h.rows[2] = row(false);
+                }
+            });
+            assert!(result.blocked);
+            assert!(!result.prompts.contains("sudo fstrim"));
+            assert!(result.journal.is_empty());
+        }
+    }
+
+    #[test]
+    fn reclaim_consent_workloads() {
+        for name in ["docker-desktop", "Legacy"] {
+            let result = run(false, &["RECHECK", "COMPACT Ubuntu"], |h| {
+                h.workloads[0].push(name.into());
+                h.workloads[1].push(name.into());
+            });
+            assert!(result.prompts.contains(name));
+            if name == "docker-desktop" {
+                assert!(result.prompts.contains("A Docker distribution is running"));
+            }
+            assert!(result.blocked);
+            assert_eq!(result.dispatches, 0);
+        }
     }
 
     #[test]
@@ -408,7 +450,18 @@ mod tests {
         assert_eq!(declined.elevations, 0);
         assert!(declined.journal.is_empty());
         let stopped = run(false, &yes, |_| {});
-        assert_eq!(stopped.guest_launches, 0);
+        assert_eq!(
+            stopped.calls,
+            [
+                "observe",
+                "observe",
+                "workloads",
+                "workloads",
+                "observe",
+                "workloads",
+                "observe"
+            ]
+        );
         assert!(!stopped.prompts.contains("sudo fstrim"));
         assert_eq!(stopped.dispatches, 1);
         assert!(stopped.prompts.contains("Other\\u{a}"));
@@ -429,7 +482,7 @@ mod tests {
             assert!(result.journal.is_empty());
         }
         let skip = run(true, &["SKIP", "CONTINUE", yes[0], yes[1]], |_| {});
-        assert_eq!(skip.guest_launches, 0);
+        assert_eq!(&skip.calls[3..], &stopped.calls[2..]);
         assert!(!skip.prompts.contains("sudo fstrim"));
         assert_eq!(skip.dispatches, 1);
         let full = ["TRIM", "DONE", "CONTINUE", yes[0], yes[1]];

@@ -15,7 +15,20 @@ pub(super) fn list() -> Result<Vec<Distro>> {
 
 #[cfg(windows)]
 pub(super) fn list_with_legacy() -> Result<(Vec<Distro>, HashSet<String>)> {
-    list_from(&executable()?)
+    let snapshot = list_from(&executable()?)?;
+    Ok((snapshot.eligible, snapshot.legacy))
+}
+
+#[cfg(windows)]
+pub(super) fn workloads() -> Result<Vec<String>> {
+    Ok(list_from(&executable()?)?.active)
+}
+
+#[derive(Debug)]
+struct Snapshot {
+    eligible: Vec<Distro>,
+    legacy: HashSet<String>,
+    active: Vec<String>,
 }
 
 #[cfg(windows)]
@@ -45,7 +58,7 @@ thread_local! {
     static INVENTORY_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-fn list_from(exe: &Path) -> Result<(Vec<Distro>, HashSet<String>)> {
+fn list_from(exe: &Path) -> Result<Snapshot> {
     #[cfg(test)]
     INVENTORY_CALLS.set(INVENTORY_CALLS.get() + 1);
 
@@ -64,7 +77,7 @@ fn list_from(exe: &Path) -> Result<(Vec<Distro>, HashSet<String>)> {
     };
     let all = query(&["--list", "--verbose"])?;
     let running = query(&["--list", "--running", "--quiet"])?;
-    parse_with_legacy(&all, &running)
+    parse_snapshot(&all, &running)
 }
 
 #[cfg(test)]
@@ -72,10 +85,16 @@ fn parse_list(all: &[u8], running: &[u8]) -> Result<Vec<Distro>> {
     Ok(parse_with_legacy(all, running)?.0)
 }
 
+#[cfg(test)]
 pub(super) fn parse_with_legacy(
     all: &[u8],
     running: &[u8],
 ) -> Result<(Vec<Distro>, HashSet<String>)> {
+    let snapshot = parse_snapshot(all, running)?;
+    Ok((snapshot.eligible, snapshot.legacy))
+}
+
+fn parse_snapshot(all: &[u8], running: &[u8]) -> Result<Snapshot> {
     let mut legacy = HashSet::new();
     let all = decode(all).context("Invalid encoding in WSL distribution list")?;
     let running = decode(running).context("Invalid encoding in WSL running list")?;
@@ -92,6 +111,9 @@ pub(super) fn parse_with_legacy(
         );
     }
 
+    // Global shutdown also affects distributions ineligible for maintenance.
+    let mut active: Vec<_> = running_names.iter().map(|s| s.to_string()).collect();
+    active.sort();
     let mut rows = all.lines().filter(|line| !line.trim().is_empty());
     if let Some(header) = rows.next() {
         let [_, _, version] = columns(header)?;
@@ -142,7 +164,11 @@ pub(super) fn parse_with_legacy(
         running_names.is_empty(),
         "WSL running names do not match the distribution list"
     );
-    Ok((distros, legacy))
+    Ok(Snapshot {
+        eligible: distros,
+        legacy,
+        active,
+    })
 }
 
 fn columns(row: &str) -> Result<[&str; 3]> {
@@ -353,7 +379,9 @@ mod tests {
         let all = "  名前               状態        バージョン\r\n* Ubuntu Dev        停止中      2\r\n  日本語            実行中      2\r\n  docker-desktop    実行中      2\r\n  docker-desktop-data    停止中  2\r\n  古い環境          実行中      1\r\n";
         let running = "\u{feff}日本語\r\ndocker-desktop\r\n古い環境\r\n";
         let running: Vec<u8> = running.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let parsed = parse_list(all.as_bytes(), &running).unwrap();
+        let snapshot = parse_snapshot(all.as_bytes(), &running).unwrap();
+        assert_eq!(snapshot.active, ["docker-desktop", "古い環境", "日本語"]);
+        let parsed = snapshot.eligible;
         assert_eq!(names(&parsed), ["Ubuntu Dev", "日本語"]);
         assert!(!parsed[0].running);
         assert!(select(&parsed, "missing").is_err());
