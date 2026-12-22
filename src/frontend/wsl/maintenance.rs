@@ -27,6 +27,21 @@ pub(super) enum Phase {
     UserReported,
 }
 
+// Persist only fixed categories, never native errors or untrusted paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum VerificationIssue {
+    DiskUnavailable,
+    IdentityChanged,
+    DiskStateUnknown,
+    IncompleteMeasurements,
+}
+
+impl VerificationIssue {
+    pub fn blocks_maintenance(self) -> bool {
+        !matches!(self, Self::IncompleteMeasurements)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Event {
@@ -40,6 +55,8 @@ pub(super) struct Event {
     pub authorized_stages: Vec<Action>,
     pub timestamp_unix: u64,
     pub phase: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<VerificationIssue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial: Option<super::storage::Sample>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,6 +85,7 @@ impl Event {
             authorized_stages: vec![action],
             timestamp_unix: now(),
             phase: Phase::Pending,
+            issue: None,
             initial: None,
             sampled_at: None,
             allocated_bytes: None,
@@ -225,7 +243,11 @@ impl Lease {
         }
         let pending = events
             .values()
-            .filter(|e| self.relevant(e) && e.phase == Phase::Pending)
+            .filter(|e| {
+                self.relevant(e)
+                    && (e.phase == Phase::Pending
+                        || e.issue.is_some_and(VerificationIssue::blocks_maintenance))
+            })
             .cloned()
             .collect::<Vec<_>>();
         if let Some(e) = append {

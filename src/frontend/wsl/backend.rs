@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 use super::{
     disk::Binding,
-    maintenance::{Action, Event, Lease, Phase},
+    maintenance::{Action, Event, Lease, Phase, VerificationIssue},
     reclaim::{change, offline_sample, prepare_with, Decision, Host, Permit, Prompts},
     storage::{difference, Delta, Sample},
 };
@@ -31,6 +31,7 @@ pub(super) trait Backend {
 pub(super) struct Outcome {
     pub state: State,
     pub verified: bool,
+    pub issue: Option<VerificationIssue>,
     pub session: Option<Delta>,
     pub offline: Option<Delta>,
 }
@@ -48,11 +49,13 @@ impl Outcome {
                 println!("{label}: VHDX allocation {disk}. Windows free space {free}. Other activity can affect free space.");
             }
         }
+        if let Some(issue) = self.issue.filter(|i| i.blocks_maintenance()) {
+            anyhow::bail!("Compaction {:?}. {}", self.state, recovery_guidance(issue))
+        }
         match self.state {
             State::Completed if self.verified => Ok(()),
             State::Completed => anyhow::bail!(
-                "Compaction completed with incomplete verification. Stop maintenance. \
-                 If damage is suspected, recover from a verified backup."
+                "Compaction completed with incomplete measurements."
             ),
             State::Denied => anyhow::bail!("Compaction permission denied"),
             State::Failed => anyhow::bail!(
@@ -61,6 +64,18 @@ impl Outcome {
             _ => anyhow::bail!("Compaction status unknown. Do not retry until reconciled."),
         }
     }
+}
+
+fn recovery_guidance(issue: VerificationIssue) -> String {
+    let reason = match issue {
+        VerificationIssue::DiskUnavailable => "Cannot reopen or verify the WSL disk",
+        VerificationIssue::IdentityChanged => "WSL disk identity changed",
+        VerificationIssue::DiskStateUnknown => "Cannot verify offline disk state",
+        VerificationIssue::IncompleteMeasurements => "Incomplete measurements",
+    };
+    format!(
+        "{reason}. Maintenance blocked. If damage is suspected, recover from a verified backup."
+    )
 }
 
 // Recovery consumes the entire invocation, even if the operation ended.
@@ -87,8 +102,11 @@ pub(super) fn coordinate(
                 && event.file_id == binding.file_id,
             "Unresolved operation on changed disk"
         );
+        if let Some(issue) = event.issue.filter(|i| i.blocks_maintenance()) {
+            anyhow::bail!("{}", recovery_guidance(issue));
+        }
         let state = backend.observe(&event.operation_id);
-        return monitor(state, backend, host, &mut lease, event, &binding, true).map(Some);
+        return monitor(state, backend, host, &mut lease, event, &binding).map(Some);
     }
     ensure!(!backend.canceled(), "Reclaim canceled");
     match prepare_with(name, ui, host, |b| {
@@ -132,15 +150,29 @@ pub(super) fn run(
         anyhow::bail!("Canceled before dispatch. Earlier TRIM or workload stops persist.")
     }
     let state = backend.submit(&event, &p.binding);
-    monitor(
-        state,
-        backend,
-        host,
-        &mut p.lease,
-        &event,
-        &p.binding,
-        false,
-    )
+    monitor(state, backend, host, &mut p.lease, &event, &p.binding)
+}
+
+fn final_sample(host: &mut impl Host, binding: &Binding) -> Result<Sample, VerificationIssue> {
+    use VerificationIssue::*;
+    let row = host.observe(&binding.name).map_err(|_| DiskUnavailable)?;
+    if row.binding.is_none() || row.blockers.iter().any(|s| s == "inaccessible_disk") {
+        return Err(DiskUnavailable);
+    }
+    if row.name != binding.name || row.binding.as_ref() != Some(binding) {
+        return Err(IdentityChanged);
+    }
+    if row.state != "stopped" || !row.blockers.is_empty() {
+        return Err(DiskStateUnknown);
+    }
+    let sample = row.sample.ok_or(IncompleteMeasurements)?;
+    if sample.file_id != binding.file_id || sample.volume_id != binding.volume_id {
+        return Err(IdentityChanged);
+    }
+    if sample.sampled_at.is_empty() || row.volume.is_empty() {
+        return Err(IncompleteMeasurements);
+    }
+    Ok(sample)
 }
 
 fn monitor(
@@ -150,7 +182,6 @@ fn monitor(
     lease: &mut Lease,
     event: &Event,
     binding: &Binding,
-    recovering: bool,
 ) -> Result<Outcome> {
     let mut state = reply.unwrap_or(State::Unknown);
     // Cancellation may stop dispatch but cannot interrupt a disk operation.
@@ -162,6 +193,7 @@ fn monitor(
     let mut outcome = Outcome {
         state,
         verified: false,
+        issue: None,
         session: None,
         offline: None,
     };
@@ -175,32 +207,33 @@ fn monitor(
     end.sampled_at = None;
     end.allocated_bytes = None;
     end.volume_free_bytes = None;
-    let sample = host
-        .recheck(binding)
-        .and_then(|row| offline_sample(&row, binding));
-    if let Ok(after) = sample {
-        end.sampled_at = Some(after.sampled_at.clone());
-        end.allocated_bytes = after.allocated_bytes;
-        end.volume_free_bytes = after.volume_free_bytes;
-        let before = Sample {
-            allocated_bytes: event.allocated_bytes,
-            volume_free_bytes: event.volume_free_bytes,
-            file_id: event.file_id,
-            volume_id: event.volume_id.clone(),
-            sampled_at: event.sampled_at.clone().unwrap_or_default(),
-        };
-        let offline = difference(&before, &after);
-        outcome.session = event.initial.as_ref().map(|s| difference(s, &after));
-        outcome.verified = offline.warnings.is_empty()
-            && outcome
-                .session
-                .as_ref()
-                .is_none_or(|d| d.warnings.is_empty());
-        outcome.offline = Some(offline);
-    } else if recovering {
-        // Recovery requires both authoritative termination and fresh identity.
-        return Ok(outcome);
+    match final_sample(host, binding) {
+        Ok(after) => {
+            end.sampled_at = Some(after.sampled_at.clone());
+            end.allocated_bytes = after.allocated_bytes;
+            end.volume_free_bytes = after.volume_free_bytes;
+            let before = Sample {
+                allocated_bytes: event.allocated_bytes,
+                volume_free_bytes: event.volume_free_bytes,
+                file_id: event.file_id,
+                volume_id: event.volume_id.clone(),
+                sampled_at: event.sampled_at.clone().unwrap_or_default(),
+            };
+            let offline = difference(&before, &after);
+            outcome.session = event.initial.as_ref().map(|s| difference(s, &after));
+            outcome.verified = offline.warnings.is_empty()
+                && outcome
+                    .session
+                    .as_ref()
+                    .is_none_or(|d| d.warnings.is_empty());
+            outcome.offline = Some(offline);
+            if !outcome.verified {
+                outcome.issue = Some(VerificationIssue::IncompleteMeasurements);
+            }
+        }
+        Err(issue) => outcome.issue = Some(issue),
     }
+    end.issue = outcome.issue;
     lease.finish(&end).with_context(|| {
         format!("Compaction {state:?}, journal update failed. Reconcile before retrying.")
     })?;
@@ -406,6 +439,64 @@ mod tests {
             assert!(std::fs::read_to_string(path.join("events.jsonl"))
                 .unwrap()
                 .contains("Completed"));
+        }
+    }
+
+    #[test]
+    fn reclaim_recovery_blocker() {
+        for mode in ["inaccessible", "replacement", "partial"] {
+            let (_root, path) = journal();
+            let mut host = script();
+            let mut ui = std::mem::take(&mut host.1);
+            let acquire = |b: &Binding| acquire_at(&path, b);
+            let Decision::Approved(p) =
+                prepare_with("Ubuntu", &mut ui, &mut host, acquire).unwrap()
+            else {
+                panic!()
+            };
+            let mut fake = Fake {
+                replies: [State::Completed].into(),
+                ..Default::default()
+            };
+            let mut after = row(false);
+            match mode {
+                "inaccessible" => {
+                    after.binding = None;
+                    after.blockers.push("inaccessible_disk".into());
+                    after.warnings.push("private path".into());
+                }
+                "replacement" => after.sample.as_mut().unwrap().file_id += 1,
+                _ => after.sample.as_mut().unwrap().volume_free_bytes = None,
+            }
+            host.2.extend([row(false), after]);
+            let outcome = run(p, &mut fake, &mut host).unwrap();
+            assert_eq!(outcome.state, State::Completed);
+            let error = outcome.report().unwrap_err().to_string();
+            let pending = acquire(host.0.binding.as_ref().unwrap())
+                .unwrap()
+                .unresolved()
+                .unwrap();
+            let journal = std::fs::read_to_string(path.join("events.jsonl")).unwrap();
+            assert!(!journal.contains("private path"));
+            if mode == "partial" {
+                assert!(pending.is_empty());
+                assert_eq!(outcome.offline.unwrap().disk_reduction_bytes, Some(0));
+                assert_eq!(outcome.session.unwrap().volume_free_change_bytes, None);
+                assert!(!error.contains("backup"));
+            } else {
+                assert!(error.contains("backup"));
+                assert_eq!(pending.len(), 1);
+                assert!(journal.contains(if mode == "replacement" {
+                    "IdentityChanged"
+                } else {
+                    "DiskUnavailable"
+                }));
+                fake.restarted = true;
+                fake.canceled = false;
+                assert!(coordinate("Ubuntu", &mut ui, &mut host, acquire, &mut fake).is_err());
+                assert_eq!(fake.submissions_after_restart, 0);
+                assert_eq!(fake.observations_after_restart, 0);
+            }
         }
     }
 
