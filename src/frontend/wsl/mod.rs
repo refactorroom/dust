@@ -22,6 +22,8 @@ mod setup;
 mod storage;
 #[cfg(any(windows, test))]
 mod transport;
+#[cfg(test)]
+mod windows_reclaim;
 mod wire;
 
 #[cfg(target_os = "linux")]
