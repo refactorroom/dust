@@ -9,6 +9,38 @@ use super::{
 use crate::ui::format_bytes;
 use anyhow::{ensure, Context, Result};
 
+// Unknown until independent native probes and a reviewed adapter exist.
+// No CLI or environment input supplies these values.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Platform<'a> {
+    pub build: Option<u32>,
+    pub wsl: Option<&'a str>,
+    pub architecture: Option<&'a str>,
+    pub filesystem: Option<&'a str>,
+    pub layout: Option<&'a str>,
+}
+
+impl Platform<'_> {
+    pub(super) fn supported_by(&self, matrix: &[Self]) -> bool {
+        self.build.is_some_and(|n| n > 0)
+            && [self.wsl, self.architecture, self.filesystem, self.layout]
+                .into_iter()
+                .all(|s| s.is_some_and(|v| !v.is_empty()))
+            && matrix.contains(self)
+    }
+}
+
+pub(super) fn live_supported(platform: &Platform<'_>) -> bool {
+    const VALIDATED: &[Platform<'static>] = &[];
+    platform.supported_by(VALIDATED)
+}
+
+pub(super) fn require_live(platform: &Platform<'_>) -> Result<()> {
+    ensure!(live_supported(platform),
+        "Live reclaim is disabled. No Windows configuration has been validated. Use --dry-run to check offline readiness or dust wsl storage to inspect allocation.");
+    Ok(())
+}
+
 pub(super) trait Prompts {
     fn ask(&mut self, text: &str) -> Result<String>;
 }
@@ -122,6 +154,7 @@ pub(super) fn prepare(name: &str, ui: &mut impl Prompts, host: &mut impl Host) -
         io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal(),
         "Reclaim requires an interactive terminal"
     );
+    require_live(&Platform::default())?;
     prepare_with(name, ui, host, maintenance::acquire)
 }
 
@@ -337,7 +370,7 @@ pub(super) mod tests {
 
     #[derive(Default)]
     struct Trace {
-        dispatches: usize,
+        submissions: usize,
         elevations: usize,
         compactions: usize,
         calls: Vec<&'static str>,
@@ -352,7 +385,7 @@ pub(super) mod tests {
         // Simulate a caller consuming every permit, including elevation and
         // compaction. Neither capability exists on the review host itself.
         fn submit(&mut self, permit: Permit) {
-            self.dispatches += 1;
+            self.submissions += 1;
             let parts = permit.into_parts();
             assert_eq!(parts.binding.name, "Ubuntu");
             assert!(parts.lease.unresolved().unwrap().is_empty());
@@ -435,7 +468,7 @@ pub(super) mod tests {
                 assert!(result.prompts.contains("A Docker distribution is running"));
             }
             assert!(result.blocked);
-            assert_eq!(result.dispatches, 0);
+            assert_eq!(result.submissions, 0);
         }
     }
 
@@ -445,7 +478,7 @@ pub(super) mod tests {
         let replaced = run(false, &yes, |h| {
             h.rows[3].binding.as_mut().unwrap().registration_id = "replacement".into()
         });
-        assert_eq!(replaced.dispatches, 0);
+        assert_eq!(replaced.submissions, 0);
         assert!(replaced.blocked);
         let declined = run(false, &["RECHECK", "COMPACT Ubuntu "], |_| {});
         assert_eq!(declined.elevations, 0);
@@ -464,7 +497,7 @@ pub(super) mod tests {
             ]
         );
         assert!(!stopped.prompts.contains("sudo fstrim"));
-        assert_eq!(stopped.dispatches, 1);
+        assert_eq!(stopped.submissions, 1);
         assert!(stopped.prompts.contains("Other\\u{a}"));
         let finished = run(true, &["TRIM", "DONE", "FINISH"], |_| {});
         assert_eq!(finished.compactions, 0);
@@ -479,13 +512,13 @@ pub(super) mod tests {
                 &["TRIM", response, "CONTINUE", yes[0], yes[1]],
                 |_| {},
             );
-            assert_eq!(result.dispatches, 1);
+            assert_eq!(result.submissions, 1);
             assert!(result.journal.is_empty());
         }
         let skip = run(true, &["SKIP", "CONTINUE", yes[0], yes[1]], |_| {});
         assert_eq!(&skip.calls[3..], &stopped.calls[2..]);
         assert!(!skip.prompts.contains("sudo fstrim"));
-        assert_eq!(skip.dispatches, 1);
+        assert_eq!(skip.submissions, 1);
         let full = ["TRIM", "DONE", "CONTINUE", yes[0], yes[1]];
         for n in 0..full.len() {
             let cancel = run(true, &full[..n], |_| {});
@@ -498,5 +531,39 @@ pub(super) mod tests {
             }
         }
         assert!(run(false, &yes, |h| h.workloads[2].push("new".into())).blocked);
+    }
+
+    #[test]
+    fn reclaim_release_gate() {
+        let known = Platform {
+            build: Some(123),
+            wsl: Some("2.0"),
+            architecture: Some("x64"),
+            filesystem: Some("NTFS"),
+            layout: Some("dynamic"),
+        };
+        let unknown_build = Platform {
+            build: None,
+            ..known
+        };
+        let unverified_layout = Platform {
+            layout: Some("other"),
+            ..known
+        };
+        assert!(!live_supported(&unknown_build));
+        assert!(!live_supported(&unverified_layout));
+        assert!(!live_supported(&known));
+        assert!(!unknown_build.supported_by(&[unknown_build]));
+        assert!(!unverified_layout.supported_by(&[known]));
+        assert!(known.supported_by(&[known]));
+        let dispatch = || run(false, &["RECHECK", "COMPACT Ubuntu"], |_| {});
+        let unsupported = require_live(&known)
+            .map(|()| dispatch())
+            .unwrap_or_default();
+        assert_eq!(unsupported.elevations, 0);
+        assert_eq!(unsupported.submissions, 0);
+        let supported = known.supported_by(&[known]).then(dispatch).unwrap();
+        assert_eq!(supported.elevations, 1);
+        assert_eq!(supported.submissions, 1);
     }
 }

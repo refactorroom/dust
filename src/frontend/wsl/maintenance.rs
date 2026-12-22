@@ -607,6 +607,15 @@ mod tests {
             .unwrap()
             .success());
         drop(first);
+        // Simulate an inspection-only downgrade and return with work pending.
+        let path = root.join("events.jsonl");
+        let pending = fs::read(&path).unwrap();
+        use crate::wsl::{reclaim, storage};
+        assert!(reclaim::require_live(&Default::default()).is_err());
+        let report = storage::report(&[reclaim::tests::row(false)], true);
+        storage::emit(&report, true, Vec::new()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), pending);
+        assert_eq!(fs::read(&history).unwrap(), original_history);
         let next = acquire(&binding).unwrap();
         assert_eq!(next.unresolved().unwrap()[0].operation_id, original_id);
         drop(next);

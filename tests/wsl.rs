@@ -137,8 +137,17 @@ fn main() {
     assert!(list.status.success(), "{list:?}");
     assert!(String::from_utf8_lossy(&list.stdout).contains("Ubuntu\trunning"));
     std::fs::remove_file(home.join("called")).unwrap();
+    let history = home.join("history.jsonl");
+    std::fs::write(&history, b"existing history\n").unwrap();
+    let maintenance = dirs::data_local_dir().unwrap().join("dust-wsl-maintenance");
+    let existed = maintenance.exists();
     let live = dust(home, &["wsl", "reclaim", "--distro", "Ubuntu"]);
     assert_eq!(live.status.code(), Some(1));
+    assert!(live.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&live.stderr).contains("interactive terminal"));
+    let invalid = dust(home, &["wsl", "reclaim", "--distro", "Ubuntu", "--json"]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(!home.join("called").exists());
     for args in [
         &["wsl", "storage", "--json"][..],
         &[
@@ -151,7 +160,22 @@ fn main() {
         ],
     ] {
         let out = dust(home, args);
-        let _: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["schema_version"], 1);
+        assert_eq!(json["distributions"][0]["guest"], serde_json::Value::Null);
+        if args.contains(&"--dry-run") {
+            assert_eq!(json["operation"], "reclaim_preview");
+            assert_eq!(out.status.code(), Some(1));
+        } else {
+            assert_eq!(json["operation"], "storage");
+            assert_eq!(
+                out.status.code(),
+                Some(if json["complete"] == true { 0 } else { 1 })
+            );
+        }
+        assert_eq!(maintenance.exists(), existed);
+        assert!(!home.join("dust-wsl-maintenance").exists());
+        assert_eq!(std::fs::read(&history).unwrap(), b"existing history\n");
         assert_eq!(
             std::fs::read_to_string(home.join("called")).unwrap(),
             "--list --verbose\n--list --running --quiet\n"

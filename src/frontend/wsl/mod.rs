@@ -50,7 +50,17 @@ pub fn run(args: Args) -> anyhow::Result<()> {
             dry_run,
             json,
         } => {
-            anyhow::ensure!(dry_run, "Live reclaim is unavailable. Use --dry-run.");
+            if !dry_run {
+                use std::io::{self, IsTerminal};
+                anyhow::ensure!(
+                    io::stdin().is_terminal()
+                        && io::stdout().is_terminal()
+                        && io::stderr().is_terminal(),
+                    "Live reclaim requires an interactive terminal. Use --dry-run."
+                );
+                reclaim::require_live(&reclaim::Platform::default())?;
+                anyhow::bail!("No validated compaction backend");
+            }
             storage::run(Some(&distro), true, json)?;
         }
         Command::Setup { distro } => {

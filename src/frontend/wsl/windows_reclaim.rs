@@ -2,6 +2,7 @@
 use super::{
     disk::Binding,
     maintenance::{Action, Event, Phase},
+    reclaim::Platform,
 };
 use anyhow::{ensure, Result};
 
@@ -19,8 +20,17 @@ struct Handle {
     exclusive: bool,
 }
 
+const FIXTURE: Platform<'static> = Platform {
+    build: Some(123),
+    wsl: Some("2.0"),
+    architecture: Some("x64"),
+    filesystem: Some("NTFS"),
+    layout: Some("dynamic"),
+};
+
 #[derive(Clone)]
 struct DispatchEvidence {
+    platform: Platform<'static>,
     caller_sid: String,
     trusted_image: bool,
     approval: Option<Approval>,
@@ -32,6 +42,10 @@ struct DispatchEvidence {
 }
 
 fn validate_dispatch(request: &Event, bound: &Binding, evidence: &DispatchEvidence) -> Result<()> {
+    ensure!(
+        evidence.platform.supported_by(&[FIXTURE]),
+        "Unsupported worker platform"
+    );
     let approval = evidence
         .approval
         .as_ref()
@@ -114,6 +128,7 @@ fn reclaim_dispatch_guard() {
     };
     let event = Event::new(&bound, "op".into(), Action::Compact);
     let valid = DispatchEvidence {
+        platform: FIXTURE,
         caller_sid: bound.sid.clone(),
         trusted_image: true,
         approval: Some(Approval {
@@ -142,6 +157,16 @@ fn reclaim_dispatch_guard() {
     busy.handle.exclusive = false;
     let mut changed_file = valid.clone();
     changed_file.handle.binding.file_id += 1;
+    let mut unsupported = valid.clone();
+    unsupported.platform = Platform::default();
+    let mut active = valid.clone();
+    active.workloads = Some(vec![bound.name.clone()]);
+    active
+        .approval
+        .as_mut()
+        .unwrap()
+        .workloads
+        .push(bound.name.clone());
     let mut restarted = valid.clone();
     restarted.workloads = Some(vec!["Ubuntu".into()]);
     assert!(validate_dispatch(&event, &bound, &valid).is_ok());
@@ -152,6 +177,8 @@ fn reclaim_dispatch_guard() {
         busy,
         changed_file,
         restarted,
+        active,
+        unsupported,
     ] {
         assert!(validate_dispatch(&event, &bound, &invalid).is_err());
         assert!(invalid.submit(&event, &bound, &mut recorder).is_err());

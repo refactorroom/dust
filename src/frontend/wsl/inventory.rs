@@ -337,7 +337,7 @@ pub(super) fn registrations(legacy: &HashSet<String>) -> Result<Vec<Registration
                 return Ok(None);
             }
             ensure!(
-                status == ERROR_SUCCESS && size % 2 == 0,
+                status == ERROR_SUCCESS && size.is_multiple_of(2),
                 "Invalid registration value"
             );
             let units = value[..size as usize / 2]

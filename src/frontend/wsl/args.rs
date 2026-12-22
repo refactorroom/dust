@@ -7,7 +7,7 @@ pub struct Args {
 
 #[derive(Debug, Clone, clap::Subcommand)]
 pub(super) enum Command {
-    /// Measure Windows disk allocation without starting Linux.
+    /// Measure Windows allocation. Named interactive inspection can start Linux with consent.
     Storage {
         #[arg(long, value_name = "NAME", value_parser = distro_name)]
         distro: Option<String>,

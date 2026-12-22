@@ -537,6 +537,15 @@ mod tests {
         assert_eq!(d.warnings, ["volume_free_change_overflow"]);
     }
     #[test]
+    fn reclaim_eligible_preview() {
+        let stopped = super::super::reclaim::tests::row(false);
+        let preview = report(&[stopped], true);
+        for json in [false, true] {
+            emit(&preview, json, Vec::new()).unwrap();
+        }
+    }
+
+    #[test]
     fn reclaim_report() {
         let running = Observation {
             name: "Ubuntu".into(),
