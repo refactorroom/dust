@@ -64,21 +64,150 @@ pub(crate) fn launcher(path: &Path) -> io::Result<std::path::PathBuf> {
     Err(io::Error::other("too many launcher links"))
 }
 
+fn config() -> io::Result<crate::DustConfig> {
+    let path = crate::default_config_path()
+        .ok_or_else(|| io::Error::other("missing WSL configuration directory"))?;
+    let config = match local(&path) {
+        Ok(()) if path.is_file() => crate::load_config_from(&path).map_err(io::Error::other)?,
+        Ok(()) => return Err(io::Error::other("invalid WSL configuration file")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => crate::DustConfig::default(),
+        Err(e) => return Err(e),
+    };
+    Ok(config)
+}
+
 impl Plan {
     /// Inspect distribution-local global caches using the Linux user's pins.
     pub fn wsl_globals(cancel: &AtomicBool) -> io::Result<(Plan, ScanReport)> {
         let home = crate::providers::home(Some(&local))?;
-        let path = crate::default_config_path()
-            .ok_or_else(|| io::Error::other("missing WSL configuration directory"))?;
-        let config = match local(&path) {
-            Ok(()) if path.is_file() => crate::load_config_from(&path).map_err(io::Error::other)?,
-            Ok(()) => return Err(io::Error::other("invalid WSL configuration file")),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => crate::DustConfig::default(),
-            Err(e) => return Err(e),
-        };
+        let config = config()?;
         let (plan, report) = Self::measured_globals(cancel, &home, Some(&local));
         Ok((plan.with_exclusions(&config.exclude), report))
     }
+}
+
+fn root_used() -> Option<u64> {
+    let mut stats = std::mem::MaybeUninit::uninit();
+    // SAFETY: the root string is NUL terminated and statvfs initializes stats on success.
+    let stats = unsafe {
+        if libc::statvfs(c"/".as_ptr(), stats.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stats.assume_init()
+    };
+    // f_frsize is c_ulong, whose width depends on the Linux target.
+    #[allow(clippy::useless_conversion)]
+    let unit = u64::from(stats.f_frsize);
+    (unit != 0)
+        .then_some(stats.f_blocks.checked_sub(stats.f_bfree)?)?
+        .checked_mul(unit)
+}
+
+fn cache_guard<'a>(
+    pins: &'a [std::path::PathBuf],
+    check: impl Fn(&Path) -> io::Result<()> + 'a,
+) -> impl Fn(&Path) -> io::Result<()> + 'a {
+    move |path| {
+        if pins.iter().any(|pin| path.starts_with(pin)) {
+            return Err(io::Error::other("pinned cache path"));
+        }
+        check(path)
+    }
+}
+
+fn cache_usage(report: &ScanReport, pins: &[std::path::PathBuf]) -> Option<u64> {
+    if report.cancelled || !report.warnings.is_empty() {
+        return None;
+    }
+    report.rows.iter().try_fold(0u64, |sum, row| {
+        if !row.complete
+            || pins
+                .iter()
+                .any(|pin| row.path.starts_with(pin) || pin.starts_with(&row.path))
+        {
+            return None;
+        }
+        sum.checked_add(row.bytes?)
+    })
+}
+
+fn trash_usage(
+    path: &Path,
+    pins: &[std::path::PathBuf],
+    cancel: &AtomicBool,
+) -> Option<(u64, Vec<(String, u64)>)> {
+    if pins
+        .iter()
+        .any(|pin| path.starts_with(pin) || pin.starts_with(path))
+    {
+        return None;
+    }
+    match local(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Some((0, vec![])),
+        Ok(()) if path.is_dir() => (),
+        _ => return None,
+    }
+    let mut files = std::collections::HashSet::new();
+    let mut totals = std::collections::BTreeMap::new();
+    let mut bytes = Some(0u64);
+    let errors = crate::walk::guarded(path, cancel, Some(&local), |p, meta| {
+        if meta.is_file() {
+            bytes = bytes.and_then(|sum| {
+                if !files.insert(crate::measure::identity(p, meta).ok()?) {
+                    return Some(sum);
+                }
+                let total = sum.checked_add(meta.len())?;
+                let name = p.strip_prefix(path).ok()?.iter().next()?;
+                *totals.entry(name.to_owned()).or_insert(0u64) += meta.len();
+                Some(total)
+            });
+        }
+        meta.is_dir()
+    });
+    if !errors.is_empty() || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let mut entries: Vec<_> = totals
+        .into_iter()
+        .map(|(name, n)| (name.as_encoded_bytes().escape_ascii().to_string(), n))
+        .collect();
+    entries.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    entries.truncate(10);
+    Some((bytes?, entries))
+}
+
+/// Inspect the Linux root and current user's local data without changing files.
+pub fn wsl_usage(cancel: &AtomicBool) -> io::Result<crate::WslUsage> {
+    let mut usage = crate::WslUsage {
+        root_used_bytes: root_used(),
+        ..Default::default()
+    };
+    if let (Ok(home), Ok(cfg)) = (crate::providers::home(Some(&local)), config()) {
+        let pins: Vec<_> = cfg
+            .exclude
+            .into_iter()
+            .map(|p| p.canonicalize().unwrap_or(p))
+            .collect();
+        let guard = cache_guard(&pins, local);
+        let (_, report) = Plan::measured_globals(cancel, &home, Some(&guard));
+        usage.cache_bytes = cache_usage(&report, &pins);
+        if let Some((bytes, entries)) = dirs::data_local_dir()
+            .and_then(|data| trash_usage(&data.join("Trash/files"), &pins, cancel))
+        {
+            usage.trash_bytes = Some(bytes);
+            usage.trash = entries;
+        }
+    }
+    for (metric, value) in [
+        ("root", usage.root_used_bytes),
+        ("trash", usage.trash_bytes),
+        ("cache", usage.cache_bytes),
+    ] {
+        if value.is_none() {
+            usage.warnings.push(format!("{metric}_incomplete"));
+        }
+    }
+    Ok(usage)
 }
 
 #[cfg(test)]
@@ -86,6 +215,83 @@ mod tests {
     use super::*;
     use crate::{measure, policy, providers::Candidate, walk, ScanReport, Target};
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn reclaim_guest_cache_pins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pinned = tmp.path().join("pinned");
+        fs::create_dir(&pinned).unwrap();
+        fs::write(pinned.join("secret"), "excluded").unwrap();
+        fs::write(tmp.path().join("visible"), "ok").unwrap();
+        let pins = [pinned.clone()];
+        let visited = std::cell::RefCell::new(Vec::new());
+        let guard = cache_guard(&pins, |path| {
+            visited.borrow_mut().push(path.to_owned());
+            Ok(())
+        });
+        assert!(guard(&pinned.join("cache")).is_err());
+        let guard = |path: &Path| {
+            assert!(!path.starts_with(&pinned) || path == pinned);
+            guard(path)
+        };
+        let mut report = ScanReport::default();
+        measure::measure_roots(
+            vec![Candidate {
+                provider: "pip",
+                path: tmp.path().into(),
+                evidence: "test".into(),
+            }],
+            &AtomicBool::new(false),
+            &mut report,
+            Some(&guard),
+            false,
+        );
+        assert!(visited.borrow().contains(&tmp.path().join("visible")));
+        assert!(!visited.borrow().iter().any(|p| p.starts_with(&pinned)));
+        assert!(!report.rows[0].complete);
+        assert_eq!(report.rows[0].bytes, Some(2));
+        assert_eq!(cache_usage(&report, &pins), None);
+    }
+
+    #[test]
+    fn reclaim_guest_trash() {
+        let tmp = tempfile::tempdir().unwrap();
+        if local(tmp.path()).is_err() {
+            return;
+        }
+        let trash = tmp.path().join("files");
+        let cancel = AtomicBool::new(false);
+        let usage = || trash_usage(&trash, &[], &cancel);
+        assert_eq!(usage(), Some((0, vec![])));
+        fs::create_dir(&trash).unwrap();
+        fs::write(trash.join("a"), b"123").unwrap();
+        fs::hard_link(trash.join("a"), trash.join("b")).unwrap();
+        assert_eq!(usage().unwrap().0, 3);
+        assert!(trash_usage(&trash, &[trash.join("a")], &cancel).is_none());
+        use std::os::unix::ffi::OsStrExt;
+        for byte in [0xfe, 0xff] {
+            fs::write(trash.join(std::ffi::OsStr::from_bytes(&[byte])), b"x").unwrap();
+        }
+        let (_, entries) = usage().unwrap();
+        assert_ne!(entries[1].0, entries[2].0);
+
+        let mut report = ScanReport::default();
+        measure::measure_roots(
+            vec![Candidate {
+                provider: "pip",
+                path: trash.clone(),
+                evidence: "test".into(),
+            }],
+            &cancel,
+            &mut report,
+            Some(&local),
+            false,
+        );
+        assert_eq!(cache_usage(&report, &[]), Some(5));
+        assert_eq!(cache_usage(&report, &[trash.join("a")]), None);
+        std::os::unix::fs::symlink("/", trash.join("link")).unwrap();
+        assert!(usage().is_none());
+    }
 
     #[test]
     fn wsl_mount_boundary() {

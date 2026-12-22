@@ -116,6 +116,23 @@ Review starts with all rows clear. Enter a displayed `group.id` to toggle a row,
 
 WSL inspection covers eligible local Go, Cargo, Node and Python caches. Project traversal and unattended cleanup are excluded. Check history for attempted actions and logical bytes. A move to Trash makes no promise of Windows disk savings. If an outcome is uncertain, inspect the files and history before any new review.
 
+### WSL disk storage on Windows
+
+```powershell
+dust wsl storage
+dust wsl storage --distro Ubuntu
+dust wsl storage --distro Ubuntu --json
+dust wsl reclaim --distro Ubuntu --dry-run
+```
+
+Storage shows the distribution state, physical Windows volume, allocated VHDX space and sample time. Free space belongs to the whole volume, even when several distributions share it. Terminal sizes use IEC units such as GiB. Add `--json` to either read-only command for byte counts and `null` for unknown measurements.
+
+**Live reclaim is disabled on every configuration.** A dry run checks only offline readiness. It never starts Linux, installs a helper or grants approval. A running distribution or attached disk blocks offline work. Unknown ownership prevents a reliable preview. Complete storage and an eligible complete preview exit 0. Incomplete observations, blocked previews and live requests exit 1. Invalid syntax exits 2.
+
+With one named distribution in an interactive terminal, storage first shows host data and asks before Linux inspection. Answering yes can start that distribution and requires a compatible helper already installed. Decline to leave guest values unknown. JSON, redirected streams and unnamed inventory stay host-only. Linux root usage, your Trash and developer caches can overlap. Manage Trash separately and use `dust wsl review --distro Ubuntu` to review cache cleanup.
+
+Before manual maintenance, save work and verify a backup. Discard can make deleted data unrecoverable. If you choose to discard free blocks, first verify the intended running distribution and root filesystem in your Linux terminal. Run `sudo fstrim -v /` there yourself. Never enter credentials into Dust. Check Windows allocation and volume free space again and finish if you have enough space. Discarded bytes do not predict Windows savings. A global WSL shutdown can interrupt every distribution and Docker. Dust does not shut down WSL or compact disks. See the [validation and rollback record](docs/releases/windows-wsl-reclaim-checks.md).
+
 ## Read-only inspection
 
 Run `dust scan` for a plain report of all supported global scan providers. Use the binary in `target/release` after a source build. Nothing in the report can be cleaned from this command.

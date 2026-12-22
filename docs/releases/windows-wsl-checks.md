@@ -52,3 +52,7 @@ All three probes should have SHA-256 `7ed5c50df2f7e716b743d24f7d26dea67d95ba7fa5
 - [ ] Start a fresh review of the Debian probe. After preview, have the disposable host operator stop that session externally. Confirm only the previously previewed Trash action. Capture running inventory immediately before and after confirmation **without entering Debian**. Require no restart, no success claim and no retry. Record exit code, diagnostics and history. Only then explicitly start Debian to verify its hash. Recheck the Windows probe and Ubuntu Trash destination.
 
 Record tester, date, evidence locations, discrepancies and final verdict here. No live results have been recorded.
+
+## Storage and reclaim
+
+- [ ] Complete the [reclaim checks](windows-wsl-reclaim-checks.md) on both disposable distributions. Attach independent host samples, startup and consent traces, and pre/post retained-file hashes. Record every skipped stage as unverified. An eligible dry run establishes offline readiness only.

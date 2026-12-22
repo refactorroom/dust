@@ -10,11 +10,31 @@ pub(super) struct Distro {
 
 #[cfg(windows)]
 pub(super) fn list() -> Result<Vec<Distro>> {
-    list_from(&executable()?)
+    Ok(list_with_legacy()?.0)
+}
+
+#[cfg(windows)]
+pub(super) fn list_with_legacy() -> Result<(Vec<Distro>, HashSet<String>)> {
+    let snapshot = list_from(&executable()?)?;
+    Ok((snapshot.eligible, snapshot.legacy))
+}
+
+#[cfg(windows)]
+pub(super) fn workloads() -> Result<Vec<String>> {
+    Ok(list_from(&executable()?)?.active)
+}
+
+#[derive(Debug)]
+struct Snapshot {
+    eligible: Vec<Distro>,
+    legacy: HashSet<String>,
+    active: Vec<String>,
 }
 
 #[cfg(windows)]
 pub(super) fn executable() -> Result<std::path::PathBuf> {
+    #[cfg(test)]
+    WSL_RESOLUTIONS.set(WSL_RESOLUTIONS.get() + 1);
     let root = std::env::var_os("SystemRoot").context("Windows system directory is unavailable")?;
     let root = Path::new(&root);
     ensure!(
@@ -34,10 +54,11 @@ pub(super) fn executable() -> Result<std::path::PathBuf> {
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static WSL_RESOLUTIONS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     static INVENTORY_CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-fn list_from(exe: &Path) -> Result<Vec<Distro>> {
+fn list_from(exe: &Path) -> Result<Snapshot> {
     #[cfg(test)]
     INVENTORY_CALLS.set(INVENTORY_CALLS.get() + 1);
 
@@ -56,10 +77,25 @@ fn list_from(exe: &Path) -> Result<Vec<Distro>> {
     };
     let all = query(&["--list", "--verbose"])?;
     let running = query(&["--list", "--running", "--quiet"])?;
-    parse_list(&all, &running)
+    parse_snapshot(&all, &running)
 }
 
-pub(super) fn parse_list(all: &[u8], running: &[u8]) -> Result<Vec<Distro>> {
+#[cfg(test)]
+fn parse_list(all: &[u8], running: &[u8]) -> Result<Vec<Distro>> {
+    Ok(parse_with_legacy(all, running)?.0)
+}
+
+#[cfg(test)]
+pub(super) fn parse_with_legacy(
+    all: &[u8],
+    running: &[u8],
+) -> Result<(Vec<Distro>, HashSet<String>)> {
+    let snapshot = parse_snapshot(all, running)?;
+    Ok((snapshot.eligible, snapshot.legacy))
+}
+
+fn parse_snapshot(all: &[u8], running: &[u8]) -> Result<Snapshot> {
+    let mut legacy = HashSet::new();
     let all = decode(all).context("Invalid encoding in WSL distribution list")?;
     let running = decode(running).context("Invalid encoding in WSL running list")?;
     let mut running_names = HashSet::new();
@@ -75,6 +111,9 @@ pub(super) fn parse_list(all: &[u8], running: &[u8]) -> Result<Vec<Distro>> {
         );
     }
 
+    // Global shutdown also affects distributions ineligible for maintenance.
+    let mut active: Vec<_> = running_names.iter().map(|s| s.to_string()).collect();
+    active.sort();
     let mut rows = all.lines().filter(|line| !line.trim().is_empty());
     if let Some(header) = rows.next() {
         let [_, _, version] = columns(header)?;
@@ -110,7 +149,10 @@ pub(super) fn parse_list(all: &[u8], running: &[u8]) -> Result<Vec<Distro>> {
                     running,
                 });
             }
-            "1" | "2" => {}
+            "1" => {
+                legacy.insert(name.to_owned());
+            }
+            "2" => {}
             _ => bail!(
                 "Unrecognized WSL version {} for {}",
                 display_text(version),
@@ -122,7 +164,11 @@ pub(super) fn parse_list(all: &[u8], running: &[u8]) -> Result<Vec<Distro>> {
         running_names.is_empty(),
         "WSL running names do not match the distribution list"
     );
-    Ok(distros)
+    Ok(Snapshot {
+        eligible: distros,
+        legacy,
+        active,
+    })
 }
 
 fn columns(row: &str) -> Result<[&str; 3]> {
@@ -171,6 +217,50 @@ pub(super) fn select(ds: &[Distro], name: &str) -> Result<Distro> {
 // Lxss registrations are per Windows user. Names can be reused after unregistering.
 #[cfg(windows)]
 pub(super) fn registration(name: &str) -> Result<String> {
+    let registrations = registrations(&HashSet::new())?;
+    let mut found = registrations.into_iter().filter(|reg| reg.name == name);
+    let registration = found.next().context("Cannot verify WSL registration")?;
+    ensure!(found.next().is_none(), "Ambiguous WSL registration");
+    Ok(registration.id)
+}
+
+pub(super) struct Registration {
+    pub name: String,
+    pub id: String,
+    // Ok(None) is a confirmed WSL 1 registration without an explicit disk.
+    pub path: Result<Option<String>>,
+}
+
+pub(super) fn disk_path(
+    legacy: bool,
+    base: Result<Option<String>>,
+    file: Result<Option<String>>,
+) -> Result<Option<String>> {
+    let file = file?;
+    if legacy && file.is_none() {
+        return Ok(None);
+    }
+    let base = base?.context("Missing BasePath")?;
+    let file = file.as_deref().unwrap_or("ext4.vhdx");
+    let drive = base.strip_prefix(r"\\?\").unwrap_or(&base);
+    ensure!(
+        drive
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+            && drive.get(1..3) == Some(r":\"),
+        "Invalid absolute BasePath"
+    );
+    ensure!(!file.contains(['/', '\\', ':']), "Invalid disk name");
+    Ok(Some(format!(
+        r"{}\{}",
+        base.strip_suffix('\\').unwrap_or(&base),
+        file
+    )))
+}
+
+#[cfg(windows)]
+pub(super) fn registrations(legacy: &HashSet<String>) -> Result<Vec<Registration>> {
     use std::ptr::{null, null_mut};
     use windows_sys::{
         core::w,
@@ -204,7 +294,7 @@ pub(super) fn registration(name: &str) -> Result<String> {
         "Cannot open WSL registrations ({status})"
     );
     let key = Key(key);
-    let mut found = None;
+    let mut registrations = Vec::new();
     for index in 0.. {
         let mut id = [0u16; 256];
         let mut len = id.len() as u32;
@@ -228,33 +318,50 @@ pub(super) fn registration(name: &str) -> Result<String> {
             status == ERROR_SUCCESS,
             "Cannot enumerate WSL registrations ({status})"
         );
-        let mut value = [0u16; 1024];
-        let mut size = std::mem::size_of_val(&value) as u32;
-        // SAFETY: RegEnumKeyExW terminated id, output capacity is supplied in bytes.
-        let status = unsafe {
-            RegGetValueW(
-                key.0,
-                id.as_ptr(),
-                w!("DistributionName"),
-                RRF_RT_REG_SZ,
-                null_mut(),
-                value.as_mut_ptr().cast(),
-                &mut size,
-            )
+        let read = |field: *const u16| -> Result<Option<String>> {
+            let mut value = vec![0u16; 32768];
+            let mut size = std::mem::size_of_val(&*value) as u32;
+            // SAFETY: terminated subkey and static field name, byte-sized output.
+            let status = unsafe {
+                RegGetValueW(
+                    key.0,
+                    id.as_ptr(),
+                    field,
+                    RRF_RT_REG_SZ,
+                    null_mut(),
+                    value.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+            if status == windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND {
+                return Ok(None);
+            }
+            ensure!(
+                status == ERROR_SUCCESS && size.is_multiple_of(2),
+                "Invalid registration value"
+            );
+            let units = value[..size as usize / 2]
+                .strip_suffix(&[0])
+                .context("Missing terminator")?;
+            ensure!(!units.contains(&0), "Embedded terminator");
+            Ok(Some(String::from_utf16(units)?))
         };
-        if status != ERROR_SUCCESS {
-            continue;
-        }
-        if value[..size as usize / 2]
-            .iter()
-            .copied()
-            .eq(name.encode_utf16().chain([0]))
-        {
-            ensure!(found.is_none(), "Ambiguous WSL registration");
-            found = Some(String::from_utf16(&id[..len as usize])?);
-        }
+        let name = read(w!("DistributionName"))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let path = disk_path(
+            legacy.contains(&name),
+            read(w!("BasePath")),
+            read(w!("VhdFileName")),
+        );
+        registrations.push(Registration {
+            id: String::from_utf16(&id[..len as usize])?,
+            name,
+            path,
+        });
     }
-    found.context("Cannot verify WSL registration")
+    Ok(registrations)
 }
 
 #[cfg(test)]
@@ -272,7 +379,9 @@ mod tests {
         let all = "  名前               状態        バージョン\r\n* Ubuntu Dev        停止中      2\r\n  日本語            実行中      2\r\n  docker-desktop    実行中      2\r\n  docker-desktop-data    停止中  2\r\n  古い環境          実行中      1\r\n";
         let running = "\u{feff}日本語\r\ndocker-desktop\r\n古い環境\r\n";
         let running: Vec<u8> = running.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let parsed = parse_list(all.as_bytes(), &running).unwrap();
+        let snapshot = parse_snapshot(all.as_bytes(), &running).unwrap();
+        assert_eq!(snapshot.active, ["docker-desktop", "古い環境", "日本語"]);
+        let parsed = snapshot.eligible;
         assert_eq!(names(&parsed), ["Ubuntu Dev", "日本語"]);
         assert!(!parsed[0].running);
         assert!(select(&parsed, "missing").is_err());

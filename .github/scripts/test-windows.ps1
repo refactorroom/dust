@@ -37,5 +37,8 @@ try {
 }
 cargo test --locked --no-default-features
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+# Exercise redirected reclaim, strict JSON, exit codes and history with fake wsl.exe.
+cargo test --locked --test wsl native_commands_ignore_inaccessible_and_available_wsl -- --exact
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 cargo test --locked
 exit $LASTEXITCODE
