@@ -324,7 +324,8 @@ pub(super) fn run(name: Option<&str>, preview: bool, json: bool) -> Result<()> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Sample {
     pub volume_id: String,
     pub file_id: u128,

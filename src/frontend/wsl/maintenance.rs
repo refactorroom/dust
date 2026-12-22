@@ -40,6 +40,10 @@ pub(super) struct Event {
     pub authorized_stages: Vec<Action>,
     pub timestamp_unix: u64,
     pub phase: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<super::storage::Sample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sampled_at: Option<String>,
     pub allocated_bytes: Option<u64>,
     pub volume_free_bytes: Option<u64>,
 }
@@ -64,6 +68,8 @@ impl Event {
             authorized_stages: vec![action],
             timestamp_unix: now(),
             phase: Phase::Pending,
+            initial: None,
+            sampled_at: None,
             allocated_bytes: None,
             volume_free_bytes: None,
         }
@@ -82,6 +88,7 @@ impl Event {
             && self.volume_id == e.volume_id
             && self.file_id == e.file_id
             && self.action == e.action
+            && self.initial == e.initial
             && self.authorized_stages == e.authorized_stages
     }
 }
@@ -90,7 +97,8 @@ pub(super) struct Lease {
     root: PathBuf,
     registration: String,
     disk: Option<(String, u128)>,
-    _locks: Vec<File>,
+    _locks: Vec<Lock>,
+    _directories: Vec<File>,
 }
 
 pub(super) fn acquire(binding: &Binding) -> Result<Lease> {
@@ -103,7 +111,14 @@ fn location() -> Result<PathBuf> {
         .join("dust-wsl-maintenance"))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static ACQUISITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) fn acquire_at(root: &Path, b: &Binding) -> Result<Lease> {
+    #[cfg(test)]
+    ACQUISITIONS.set(ACQUISITIONS.get() + 1);
     ensure!(
         !b.volume_id.is_empty() && b.file_id != 0,
         "Missing disk identity"
@@ -135,16 +150,26 @@ fn key(id: &str) -> String {
         .collect()
 }
 
-fn lock_file(root: &Path, name: &str) -> Result<File> {
+// On Unix, concurrent process creation can temporarily inherit a file
+// description even with CLOEXEC. Release flock explicitly before close.
+struct Lock(File);
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs2::FileExt::unlock(&self.0);
+    }
+}
+
+fn lock_file(root: &Path, name: &str) -> Result<Lock> {
     let file = private_file(&root.join(name))?;
     fs2::FileExt::try_lock_exclusive(&file).context("WSL maintenance lock unavailable")?;
-    Ok(file)
+    Ok(Lock(file))
 }
 
 impl Lease {
     fn lock(root: &Path, registration: &str, disk: Option<(String, u128)>) -> Result<Self> {
         ensure!(!registration.is_empty(), "Missing WSL registration");
-        let (resolved, mut locks) = private_directory(root)?;
+        let (resolved, directories) = private_directory(root)?;
+        let mut locks = Vec::new();
         let root = resolved.as_path();
         // All callers take registration, then physical file, then journal.
         locks.push(lock_file(root, &format!("reg-{}.lock", key(registration)))?);
@@ -159,6 +184,7 @@ impl Lease {
             registration: registration.into(),
             disk,
             _locks: locks,
+            _directories: directories,
         })
     }
     fn relevant(&self, e: &Event) -> bool {

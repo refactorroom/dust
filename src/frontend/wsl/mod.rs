@@ -1,4 +1,6 @@
 #[cfg(any(windows, test))]
+mod backend;
+#[cfg(any(windows, test))]
 mod disk;
 #[cfg(any(windows, test))]
 mod execute;

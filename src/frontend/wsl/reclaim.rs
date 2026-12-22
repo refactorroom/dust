@@ -104,7 +104,7 @@ fn describe(row: &Observation, s: &Sample, b: &Binding) -> String {
         display_text(&b.name),display_text(&row.state),display_text(&b.path),display_text(&row.volume),display_text(&s.sampled_at),bytes(s.allocated_bytes),bytes(s.volume_free_bytes))
 }
 
-fn change(n: Option<i64>, positive: &str, negative: &str) -> String {
+pub(super) fn change(n: Option<i64>, positive: &str, negative: &str) -> String {
     match n {
         Some(0) => "unchanged".into(),
         Some(n) => format!(
@@ -179,6 +179,7 @@ pub(super) fn prepare_with(
                             format!("{operation_id}-trim"),
                             Action::ManualTrim,
                         );
+                        event.sampled_at = Some(initial.sampled_at.clone());
                         event.allocated_bytes = initial.allocated_bytes;
                         event.volume_free_bytes = initial.volume_free_bytes;
                         lease.finish(&event.terminal(Phase::UserReported))?;
@@ -274,7 +275,7 @@ pub(super) fn prepare_with(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::collections::VecDeque;
 
@@ -304,7 +305,7 @@ mod tests {
             Ok(self.workloads.pop_front().unwrap())
         }
     }
-    fn row(running: bool) -> Observation {
+    pub(in crate::wsl) fn row(running: bool) -> Observation {
         Observation {
             name: "Ubuntu".into(),
             state: if running { "running" } else { "stopped" }.into(),
