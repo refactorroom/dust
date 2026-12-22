@@ -144,7 +144,8 @@ fn lock_file(root: &Path, name: &str) -> Result<File> {
 impl Lease {
     fn lock(root: &Path, registration: &str, disk: Option<(String, u128)>) -> Result<Self> {
         ensure!(!registration.is_empty(), "Missing WSL registration");
-        let mut locks = private_directory(root)?;
+        let (resolved, mut locks) = private_directory(root)?;
+        let root = resolved.as_path();
         // All callers take registration, then physical file, then journal.
         locks.push(lock_file(root, &format!("reg-{}.lock", key(registration)))?);
         if let Some((volume, id)) = &disk {
@@ -247,7 +248,19 @@ fn record(events: &mut BTreeMap<String, Event>, e: Event) -> Result<()> {
     Ok(())
 }
 
-fn private_directory(root: &Path) -> Result<Vec<File>> {
+// Resolve once. Never consult the drive letter again after pinning ancestors.
+fn volume_path(path: &str, guid: &str) -> Result<PathBuf> {
+    let relative = path.get(3..).context("Invalid journal path")?;
+    ensure!(
+        relative
+            .split('\\')
+            .all(|c| !c.is_empty() && !c.ends_with(['.', ' ']) && !c.contains([':', '/'])),
+        "Invalid journal path"
+    );
+    Ok(PathBuf::from(format!("{guid}{relative}")))
+}
+
+fn private_directory(root: &Path) -> Result<(PathBuf, Vec<File>)> {
     ensure!(root.is_absolute(), "Invalid journal location");
     let mut guards = Vec::new();
     #[cfg(unix)]
@@ -258,10 +271,11 @@ fn private_directory(root: &Path) -> Result<Vec<File>> {
         );
     }
     #[cfg(windows)]
-    {
+    let resolved = {
         let path = root.to_str().context("Invalid journal location")?;
         ensure!(path.get(1..3) == Some(":\\"), "Nonlocal journal");
         let mut current = super::disk::native::root(&path[..3])?;
+        let resolved = volume_path(path, &current)?;
         for component in path[3..]
             .rsplit_once('\\')
             .map(|(parent, _)| parent.split('\\'))
@@ -274,7 +288,10 @@ fn private_directory(root: &Path) -> Result<Vec<File>> {
             guards.push(dir);
             current.push('\\');
         }
-    }
+        resolved
+    };
+    #[cfg(windows)]
+    let root = resolved.as_path();
     #[allow(unused_mut)]
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -317,7 +334,7 @@ fn private_directory(root: &Path) -> Result<Vec<File>> {
         );
     }
     private(guards.last().context("Missing journal directory")?)?;
-    Ok(guards)
+    Ok((root.to_path_buf(), guards))
 }
 
 fn private_file(path: &Path) -> Result<File> {
@@ -424,6 +441,16 @@ fn private(file: &File) -> Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn reclaim_journal_volume_path() {
+        let guid = r"\\?\Volume{123}\";
+        assert_eq!(
+            volume_path(r"D:\Users\local\maintenance", guid).unwrap(),
+            PathBuf::from(r"\\?\Volume{123}\Users\local\maintenance")
+        );
+        assert!(volume_path(r"D:\local\..\other", guid).is_err());
+    }
+
     fn target() -> Binding {
         Binding {
             registration_id: "reg".into(),
@@ -484,6 +511,8 @@ mod tests {
         fs::write(&history, original_history).unwrap();
         let acquire = |b: &Binding| acquire_at(&root, b);
         let mut first = acquire(&binding).unwrap();
+        #[cfg(windows)]
+        assert!(first.root.to_str().unwrap().starts_with(r"\\?\Volume{"));
         let event = Event::new(&binding, "operation".into(), Action::Compact);
         let original_id = event.operation_id.clone();
         first.pending(&event).unwrap();

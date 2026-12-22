@@ -38,6 +38,17 @@ impl Outcome {
     }
 }
 
+// Session::drop kills and waits for the helper, even on a lost reply.
+// Move the session into a scope nested inside the lease lifetime.
+fn with_session_lease<S>(
+    session: S,
+    _lease: impl Sized,
+    dispatch: impl FnOnce(&mut S) -> Result<()>,
+) -> Result<()> {
+    let mut session = session;
+    dispatch(&mut session)
+}
+
 pub(super) fn execute(review: &mut Review, ticket: Ticket, cancel: &AtomicBool) -> Vec<Outcome> {
     let mut dispatch = review.consume(&ticket);
     let mut results = Vec::with_capacity(ticket.count());
@@ -67,12 +78,16 @@ pub(super) fn execute(review: &mut Review, ticket: Ticket, cancel: &AtomicBool) 
                     .session
                     .take()
                     .context("Missing reviewed WSL session")
-                    .and_then(|mut session| {
+                    .and_then(|session| {
                         #[cfg(windows)]
-                        let _lease =
+                        let lease =
                             super::maintenance::cleanup(&session.registration, &group.environment)?;
-                        session.verify(&group.environment)?;
-                        remote(&session, &ticket, index, &mut items, cancel)
+                        #[cfg(not(windows))]
+                        let lease = ();
+                        with_session_lease(session, lease, |session| {
+                            session.verify(&group.environment)?;
+                            remote(session, &ticket, index, &mut items, cancel)
+                        })
                     })
             };
             if let Err(error) = result {
@@ -208,6 +223,23 @@ mod tests {
         transport::{Group, Session},
     };
     use std::{fs, path::Path, process::Command};
+
+    #[test]
+    fn reclaim_journal_session_teardown_on_error() {
+        use std::cell::RefCell;
+        struct Probe<'a>(&'static str, &'a RefCell<Vec<&'static str>>);
+        impl Drop for Probe<'_> {
+            fn drop(&mut self) {
+                self.1.borrow_mut().push(self.0);
+            }
+        }
+        let order = RefCell::new(Vec::new());
+        let result = with_session_lease(Probe("session", &order), Probe("lease", &order), |_| {
+            anyhow::bail!("disconnected")
+        });
+        assert!(result.is_err());
+        assert_eq!(*order.borrow(), ["session", "lease"]);
+    }
 
     fn fake(log: &Path, ack: bool, replacement: &Path) -> Session {
         let mut command = Command::new("/bin/sh");
