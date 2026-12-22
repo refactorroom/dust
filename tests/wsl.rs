@@ -116,6 +116,7 @@ fn main() {
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new().append(true).create(true).open("called").unwrap();
     writeln!(file, "{}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")).unwrap();
+    if std::path::Path::new("empty-inventory").exists() { return; }
     if std::env::args().any(|arg| arg == "--verbose") {
         println!("NAME    STATE    VERSION\nUbuntu  Running  2");
     } else {
@@ -137,6 +138,7 @@ fn main() {
     assert!(list.status.success(), "{list:?}");
     assert!(String::from_utf8_lossy(&list.stdout).contains("Ubuntu\trunning"));
     std::fs::remove_file(home.join("called")).unwrap();
+    std::fs::write(home.join("empty-inventory"), []).unwrap();
     let history = home.join("history.jsonl");
     std::fs::write(&history, b"existing history\n").unwrap();
     let maintenance = dirs::data_local_dir().unwrap().join("dust-wsl-maintenance");
@@ -162,16 +164,14 @@ fn main() {
         let out = dust(home, args);
         let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(json["schema_version"], 1);
-        assert_eq!(json["distributions"][0]["guest"], serde_json::Value::Null);
+        assert_eq!(json["distributions"], serde_json::json!([]));
         if args.contains(&"--dry-run") {
             assert_eq!(json["operation"], "reclaim_preview");
             assert_eq!(out.status.code(), Some(1));
         } else {
             assert_eq!(json["operation"], "storage");
-            assert_eq!(
-                out.status.code(),
-                Some(if json["complete"] == true { 0 } else { 1 })
-            );
+            assert_eq!(json["complete"], true);
+            assert_eq!(out.status.code(), Some(0));
         }
         assert_eq!(maintenance.exists(), existed);
         assert!(!home.join("dust-wsl-maintenance").exists());

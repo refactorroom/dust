@@ -672,6 +672,14 @@ mod tests {
         let healthy = observe(&ds[..1], &[reg("Ubuntu"), legacy], None, &mut observer)
             .unwrap()
             .remove(0);
+        for preview in [false, true] {
+            let report = super::super::storage::report(std::slice::from_ref(&healthy), preview);
+            let json = serde_json::to_value(report).unwrap();
+            let rows = json["distributions"].as_array().unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0]["name"], "Ubuntu");
+            assert_eq!(rows[0].get("guest"), Some(&serde_json::Value::Null));
+        }
         assert!(healthy.binding.is_some());
         assert_eq!(healthy.blockers, ["attachment_unknown"]);
         for reparse in [false, true] {

@@ -103,6 +103,18 @@ fn root_used() -> Option<u64> {
         .checked_mul(unit)
 }
 
+fn cache_guard<'a>(
+    pins: &'a [std::path::PathBuf],
+    check: impl Fn(&Path) -> io::Result<()> + 'a,
+) -> impl Fn(&Path) -> io::Result<()> + 'a {
+    move |path| {
+        if pins.iter().any(|pin| path.starts_with(pin)) {
+            return Err(io::Error::other("pinned cache path"));
+        }
+        check(path)
+    }
+}
+
 fn cache_usage(report: &ScanReport, pins: &[std::path::PathBuf]) -> Option<u64> {
     if report.cancelled || !report.warnings.is_empty() {
         return None;
@@ -176,7 +188,8 @@ pub fn wsl_usage(cancel: &AtomicBool) -> io::Result<crate::WslUsage> {
             .into_iter()
             .map(|p| p.canonicalize().unwrap_or(p))
             .collect();
-        let (_, report) = Plan::measured_globals(cancel, &home, Some(&local));
+        let guard = cache_guard(&pins, local);
+        let (_, report) = Plan::measured_globals(cancel, &home, Some(&guard));
         usage.cache_bytes = cache_usage(&report, &pins);
         if let Some((bytes, entries)) = dirs::data_local_dir()
             .and_then(|data| trash_usage(&data.join("Trash/files"), &pins, cancel))
@@ -202,6 +215,43 @@ mod tests {
     use super::*;
     use crate::{measure, policy, providers::Candidate, walk, ScanReport, Target};
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn reclaim_guest_cache_pins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pinned = tmp.path().join("pinned");
+        fs::create_dir(&pinned).unwrap();
+        fs::write(pinned.join("secret"), "excluded").unwrap();
+        fs::write(tmp.path().join("visible"), "ok").unwrap();
+        let pins = [pinned.clone()];
+        let visited = std::cell::RefCell::new(Vec::new());
+        let guard = cache_guard(&pins, |path| {
+            visited.borrow_mut().push(path.to_owned());
+            Ok(())
+        });
+        assert!(guard(&pinned.join("cache")).is_err());
+        let guard = |path: &Path| {
+            assert!(!path.starts_with(&pinned) || path == pinned);
+            guard(path)
+        };
+        let mut report = ScanReport::default();
+        measure::measure_roots(
+            vec![Candidate {
+                provider: "pip",
+                path: tmp.path().into(),
+                evidence: "test".into(),
+            }],
+            &AtomicBool::new(false),
+            &mut report,
+            Some(&guard),
+            false,
+        );
+        assert!(visited.borrow().contains(&tmp.path().join("visible")));
+        assert!(!visited.borrow().iter().any(|p| p.starts_with(&pinned)));
+        assert!(!report.rows[0].complete);
+        assert_eq!(report.rows[0].bytes, Some(2));
+        assert_eq!(cache_usage(&report, &pins), None);
+    }
 
     #[test]
     fn reclaim_guest_trash() {

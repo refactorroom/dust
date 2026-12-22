@@ -30,15 +30,20 @@ impl Platform<'_> {
     }
 }
 
-pub(super) fn live_supported(platform: &Platform<'_>) -> bool {
-    const VALIDATED: &[Platform<'static>] = &[];
-    platform.supported_by(VALIDATED)
+const VALIDATED: &[Platform<'static>] = &[];
+
+fn gated<T>(
+    platform: &Platform<'_>,
+    matrix: &[Platform<'_>],
+    dispatch: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    ensure!(platform.supported_by(matrix),
+        "Live reclaim is disabled. No Windows configuration has been validated. Use --dry-run to check offline readiness or dust wsl storage to inspect allocation.");
+    dispatch()
 }
 
 pub(super) fn require_live(platform: &Platform<'_>) -> Result<()> {
-    ensure!(live_supported(platform),
-        "Live reclaim is disabled. No Windows configuration has been validated. Use --dry-run to check offline readiness or dust wsl storage to inspect allocation.");
-    Ok(())
+    gated(platform, VALIDATED, || Ok(()))
 }
 
 pub(super) trait Prompts {
@@ -154,8 +159,9 @@ pub(super) fn prepare(name: &str, ui: &mut impl Prompts, host: &mut impl Host) -
         io::stdin().is_terminal() && io::stdout().is_terminal() && io::stderr().is_terminal(),
         "Reclaim requires an interactive terminal"
     );
-    require_live(&Platform::default())?;
-    prepare_with(name, ui, host, maintenance::acquire)
+    gated(&Platform::default(), VALIDATED, || {
+        prepare_with(name, ui, host, maintenance::acquire)
+    })
 }
 
 pub(super) fn prepare_with(
@@ -550,19 +556,18 @@ pub(super) mod tests {
             layout: Some("other"),
             ..known
         };
-        assert!(!live_supported(&unknown_build));
-        assert!(!live_supported(&unverified_layout));
-        assert!(!live_supported(&known));
-        assert!(!unknown_build.supported_by(&[unknown_build]));
-        assert!(!unverified_layout.supported_by(&[known]));
-        assert!(known.supported_by(&[known]));
-        let dispatch = || run(false, &["RECHECK", "COMPACT Ubuntu"], |_| {});
-        let unsupported = require_live(&known)
-            .map(|()| dispatch())
-            .unwrap_or_default();
-        assert_eq!(unsupported.elevations, 0);
-        assert_eq!(unsupported.submissions, 0);
-        let supported = known.supported_by(&[known]).then(dispatch).unwrap();
+        let dispatch = || Ok(run(false, &["RECHECK", "COMPACT Ubuntu"], |_| {}));
+        for (platform, matrix) in [
+            (unknown_build, &[unknown_build][..]),
+            (unverified_layout, &[known][..]),
+            (known, VALIDATED),
+        ] {
+            assert!(gated(&platform, matrix, || -> Result<()> {
+                panic!("unsupported configuration reached dispatch")
+            })
+            .is_err());
+        }
+        let supported = gated(&known, &[known], dispatch).unwrap();
         assert_eq!(supported.elevations, 1);
         assert_eq!(supported.submissions, 1);
     }

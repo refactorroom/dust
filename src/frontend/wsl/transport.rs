@@ -67,6 +67,20 @@ impl Session {
         Ok(session)
     }
 
+    #[cfg(windows)]
+    pub(super) fn open_storage(bound: &super::disk::Binding) -> Result<Self> {
+        let mut command = Command::new(super::inventory::executable()?);
+        command.args(arguments(&bound.name));
+        ensure!(!CANCELLED.load(Ordering::Relaxed), "Inspection canceled");
+        ensure!(
+            bound.registration_id == super::inventory::registration(&bound.name)?,
+            "WSL registration changed before launch"
+        );
+        let mut session = Self::spawn(command)?;
+        session.registration = bound.registration_id.clone();
+        Ok(session)
+    }
+
     pub(super) fn spawn(mut command: Command) -> Result<Self> {
         let mut child = command
             .stdin(Stdio::piped())

@@ -1,5 +1,5 @@
 use super::{
-    disk::Observation,
+    disk::{Binding, Observation},
     wire::{display_text, Reply, Request, PROTOCOL, VERSION},
 };
 use anyhow::{ensure, Result};
@@ -190,16 +190,21 @@ fn storage_exchange(
     Ok(reply)
 }
 
-#[cfg(windows)]
-pub(super) fn guest(d: &super::inventory::Distro, approved: bool) -> Result<dust::WslUsage> {
-    inspect_guest(approved, |request| {
-        let mut session = super::transport::Session::open(d, approved)?;
-        storage_exchange(
-            &session.registration.clone(),
-            || super::inventory::registration(&d.name),
-            || session.exchange(request),
-        )
-    })
+fn bound_inspection<T>(
+    bound: &Binding,
+    current: impl Fn() -> Result<Option<Binding>>,
+    inspect: impl FnOnce(&Binding) -> Result<T>,
+) -> Result<T> {
+    ensure!(
+        current()?.as_ref() == Some(bound),
+        "WSL disk identity changed"
+    );
+    let result = inspect(bound)?;
+    ensure!(
+        current()?.as_ref() == Some(bound),
+        "WSL disk identity changed"
+    );
+    Ok(result)
 }
 
 fn show_guest(result: Result<dust::WslUsage>, mut out: impl Write) -> Result<()> {
@@ -270,17 +275,20 @@ fn offer(row: &Observation) -> Result<()> {
             .binding
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("Unverified host registration"))?;
-        let d = inventory::select(&inventory::list()?, &row.name)?;
-        ensure!(
-            binding.registration_id == inventory::registration(&d.name)?,
-            "WSL registration changed"
-        );
-        let usage = guest(&d, true)?;
-        ensure!(
-            binding.registration_id == inventory::registration(&d.name)?,
-            "WSL registration changed"
-        );
-        Ok(usage)
+        inspect_guest(true, |request| {
+            bound_inspection(
+                binding,
+                || Ok(super::disk::inspect(Some(&binding.name))?.remove(0).binding),
+                |bound| {
+                    let mut session = super::transport::Session::open_storage(bound)?;
+                    storage_exchange(
+                        &bound.registration_id,
+                        || inventory::registration(&bound.name),
+                        || session.exchange(request),
+                    )
+                },
+            )
+        })
     };
     writeln!(out, "Review caches with dust wsl review --distro <name>")?;
     show_guest(inspect(), out)
@@ -379,6 +387,44 @@ pub(super) fn difference(before: &Sample, after: &Sample) -> Delta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reclaim_guest_replacement() {
+        let bound = Binding {
+            name: "Ubuntu".into(),
+            registration_id: "id".into(),
+            path: "disk".into(),
+            sid: "sid".into(),
+            volume_id: "volume".into(),
+            file_id: 42,
+            disk_type: "dynamic".into(),
+        };
+        let replaced = Binding {
+            file_id: 43,
+            ..bound.clone()
+        };
+        assert!(bound_inspection::<()>(
+            &bound,
+            || Ok(Some(replaced.clone())),
+            |_| panic!("must not launch a changed target")
+        )
+        .is_err());
+        let launched = std::cell::Cell::new(false);
+        assert!(bound_inspection(
+            &bound,
+            || Ok(Some(if launched.get() {
+                replaced.clone()
+            } else {
+                bound.clone()
+            })),
+            |_| {
+                launched.set(true);
+                Ok(())
+            }
+        )
+        .is_err());
+        assert!(launched.get());
+    }
 
     #[test]
     fn reclaim_guest_delayed_start() {
