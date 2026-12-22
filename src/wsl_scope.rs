@@ -95,10 +95,28 @@ fn root_used() -> Option<u64> {
         }
         stats.assume_init()
     };
+    // f_frsize is c_ulong, whose width depends on the Linux target.
+    #[allow(clippy::useless_conversion)]
     let unit = u64::from(stats.f_frsize);
     (unit != 0)
         .then_some(stats.f_blocks.checked_sub(stats.f_bfree)?)?
         .checked_mul(unit)
+}
+
+fn cache_usage(report: &ScanReport, pins: &[std::path::PathBuf]) -> Option<u64> {
+    if report.cancelled || !report.warnings.is_empty() {
+        return None;
+    }
+    report.rows.iter().try_fold(0u64, |sum, row| {
+        if !row.complete
+            || pins
+                .iter()
+                .any(|pin| row.path.starts_with(pin) || pin.starts_with(&row.path))
+        {
+            return None;
+        }
+        sum.checked_add(row.bytes?)
+    })
 }
 
 fn trash_usage(
@@ -139,7 +157,7 @@ fn trash_usage(
     }
     let mut entries: Vec<_> = totals
         .into_iter()
-        .map(|(name, n)| (name.to_string_lossy().into_owned(), n))
+        .map(|(name, n)| (name.as_encoded_bytes().escape_ascii().to_string(), n))
         .collect();
     entries.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
     entries.truncate(10);
@@ -152,22 +170,16 @@ pub fn wsl_usage(cancel: &AtomicBool) -> io::Result<crate::WslUsage> {
         root_used_bytes: root_used(),
         ..Default::default()
     };
-    if let Ok((plan, report)) = Plan::wsl_globals(cancel) {
-        if !report.cancelled
-            && report.warnings.is_empty()
-            && plan.targets.iter().all(|t| t.snapshot.is_ok())
-        {
-            usage.cache_bytes = report.rows.iter().try_fold(0u64, |sum, r| {
-                sum.checked_add(r.complete.then_some(r.bytes?)?)
-            });
-        }
-    }
-    if let (Ok(_), Ok(cfg), Some(data)) = (
-        crate::providers::home(Some(&local)),
-        config(),
-        dirs::data_local_dir(),
-    ) {
-        if let Some((bytes, entries)) = trash_usage(&data.join("Trash/files"), &cfg.exclude, cancel)
+    if let (Ok(home), Ok(cfg)) = (crate::providers::home(Some(&local)), config()) {
+        let pins: Vec<_> = cfg
+            .exclude
+            .into_iter()
+            .map(|p| p.canonicalize().unwrap_or(p))
+            .collect();
+        let (_, report) = Plan::measured_globals(cancel, &home, Some(&local));
+        usage.cache_bytes = cache_usage(&report, &pins);
+        if let Some((bytes, entries)) = dirs::data_local_dir()
+            .and_then(|data| trash_usage(&data.join("Trash/files"), &pins, cancel))
         {
             usage.trash_bytes = Some(bytes);
             usage.trash = entries;
@@ -206,6 +218,27 @@ mod tests {
         fs::hard_link(trash.join("a"), trash.join("b")).unwrap();
         assert_eq!(usage().unwrap().0, 3);
         assert!(trash_usage(&trash, &[trash.join("a")], &cancel).is_none());
+        use std::os::unix::ffi::OsStrExt;
+        for byte in [0xfe, 0xff] {
+            fs::write(trash.join(std::ffi::OsStr::from_bytes(&[byte])), b"x").unwrap();
+        }
+        let (_, entries) = usage().unwrap();
+        assert_ne!(entries[1].0, entries[2].0);
+
+        let mut report = ScanReport::default();
+        measure::measure_roots(
+            vec![Candidate {
+                provider: "pip",
+                path: trash.clone(),
+                evidence: "test".into(),
+            }],
+            &cancel,
+            &mut report,
+            Some(&local),
+            false,
+        );
+        assert_eq!(cache_usage(&report, &[]), Some(5));
+        assert_eq!(cache_usage(&report, &[trash.join("a")]), None);
         std::os::unix::fs::symlink("/", trash.join("link")).unwrap();
         assert!(usage().is_none());
     }

@@ -174,17 +174,31 @@ fn inspect_guest(
     }
 }
 
+// The distribution may still be starting. A validated reply establishes
+// readiness without requiring an immediate running-state inventory sample.
+fn storage_exchange(
+    registration: &str,
+    current: impl Fn() -> Result<String>,
+    exchange: impl FnOnce() -> Result<Reply>,
+) -> Result<Reply> {
+    ensure!(
+        !registration.is_empty() && registration == current()?,
+        "WSL registration changed"
+    );
+    let reply = exchange()?;
+    ensure!(registration == current()?, "WSL registration changed");
+    Ok(reply)
+}
+
 #[cfg(windows)]
 pub(super) fn guest(d: &super::inventory::Distro, approved: bool) -> Result<dust::WslUsage> {
     inspect_guest(approved, |request| {
         let mut session = super::transport::Session::open(d, approved)?;
-        session.verify(&d.name)?;
-        let reply = session.exchange(request)?;
-        ensure!(
-            session.registration == super::inventory::registration(&d.name)?,
-            "WSL registration changed"
-        );
-        Ok(reply)
+        storage_exchange(
+            &session.registration.clone(),
+            || super::inventory::registration(&d.name),
+            || session.exchange(request),
+        )
     })
 }
 
@@ -364,6 +378,34 @@ pub(super) fn difference(before: &Sample, after: &Sample) -> Delta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reclaim_guest_delayed_start() {
+        let running = std::cell::Cell::new(false);
+        let reply = storage_exchange(
+            "id",
+            || Ok("id".into()),
+            || {
+                assert!(!running.replace(true));
+                Ok(Reply::Storage {
+                    protocol: PROTOCOL,
+                    version: VERSION.into(),
+                    seq: 1,
+                    uid: 1000,
+                    username: "tester".into(),
+                    usage: Default::default(),
+                })
+            },
+        )
+        .unwrap();
+        assert!(running.get() && matches!(reply, Reply::Storage { .. }));
+        assert!(storage_exchange(
+            "id",
+            || Ok("changed".into()),
+            || panic!("stale registration")
+        )
+        .is_err());
+    }
 
     #[test]
     fn reclaim_guest() {
