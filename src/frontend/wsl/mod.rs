@@ -1,4 +1,6 @@
 #[cfg(any(windows, test))]
+mod disk;
+#[cfg(any(windows, test))]
 mod execute;
 #[cfg(target_os = "linux")]
 mod helper;

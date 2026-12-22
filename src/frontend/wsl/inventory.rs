@@ -171,6 +171,21 @@ pub(super) fn select(ds: &[Distro], name: &str) -> Result<Distro> {
 // Lxss registrations are per Windows user. Names can be reused after unregistering.
 #[cfg(windows)]
 pub(super) fn registration(name: &str) -> Result<String> {
+    let registrations = registrations()?;
+    let mut found = registrations.into_iter().filter(|reg| reg.name == name);
+    let registration = found.next().context("Cannot verify WSL registration")?;
+    ensure!(found.next().is_none(), "Ambiguous WSL registration");
+    Ok(registration.id)
+}
+
+pub(super) struct Registration {
+    pub name: String,
+    pub id: String,
+    pub path: Option<String>,
+}
+
+#[cfg(windows)]
+pub(super) fn registrations() -> Result<Vec<Registration>> {
     use std::ptr::{null, null_mut};
     use windows_sys::{
         core::w,
@@ -204,7 +219,7 @@ pub(super) fn registration(name: &str) -> Result<String> {
         "Cannot open WSL registrations ({status})"
     );
     let key = Key(key);
-    let mut found = None;
+    let mut registrations = Vec::new();
     for index in 0.. {
         let mut id = [0u16; 256];
         let mut len = id.len() as u32;
@@ -228,33 +243,56 @@ pub(super) fn registration(name: &str) -> Result<String> {
             status == ERROR_SUCCESS,
             "Cannot enumerate WSL registrations ({status})"
         );
-        let mut value = [0u16; 1024];
-        let mut size = std::mem::size_of_val(&value) as u32;
-        // SAFETY: RegEnumKeyExW terminated id, output capacity is supplied in bytes.
-        let status = unsafe {
-            RegGetValueW(
-                key.0,
-                id.as_ptr(),
-                w!("DistributionName"),
-                RRF_RT_REG_SZ,
-                null_mut(),
-                value.as_mut_ptr().cast(),
-                &mut size,
-            )
+        let read = |field: *const u16| -> Result<Option<String>> {
+            let mut value = vec![0u16; 32768];
+            let mut size = std::mem::size_of_val(&*value) as u32;
+            // SAFETY: terminated subkey and static field name, byte-sized output.
+            let status = unsafe {
+                RegGetValueW(
+                    key.0,
+                    id.as_ptr(),
+                    field,
+                    RRF_RT_REG_SZ,
+                    null_mut(),
+                    value.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+            if status == windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND {
+                return Ok(None);
+            }
+            ensure!(
+                status == ERROR_SUCCESS && size % 2 == 0,
+                "Invalid registration value"
+            );
+            let units = value[..size as usize / 2]
+                .strip_suffix(&[0])
+                .context("Missing terminator")?;
+            ensure!(!units.contains(&0), "Embedded terminator");
+            Ok(Some(String::from_utf16(units)?))
         };
-        if status != ERROR_SUCCESS {
-            continue;
-        }
-        if value[..size as usize / 2]
-            .iter()
-            .copied()
-            .eq(name.encode_utf16().chain([0]))
-        {
-            ensure!(found.is_none(), "Ambiguous WSL registration");
-            found = Some(String::from_utf16(&id[..len as usize])?);
-        }
+        let name = read(w!("DistributionName"))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let path = (|| -> Result<String> {
+            let base = read(w!("BasePath"))?.context("Missing BasePath")?;
+            let file = read(w!("VhdFileName"))?.unwrap_or_else(|| "ext4.vhdx".into());
+            ensure!(!file.contains(['/', '\\', ':']), "Invalid disk name");
+            Ok(format!(
+                r"{}\{}",
+                base.strip_suffix('\\').unwrap_or(&base),
+                file
+            ))
+        })()
+        .ok();
+        registrations.push(Registration {
+            id: String::from_utf16(&id[..len as usize])?,
+            name,
+            path,
+        });
     }
-    found.context("Cannot verify WSL registration")
+    Ok(registrations)
 }
 
 #[cfg(test)]
