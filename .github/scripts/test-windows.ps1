@@ -27,6 +27,12 @@ try {
     [Runtime.InteropServices.Marshal]::FreeHGlobal($owner)
     $identity.Dispose()
 }
+# The runner's default TEMP can contain an 8.3 alias. Journal validation
+# requires the full path and a private ACL inherited by test fixtures.
+$testRoot = Join-Path $env:LOCALAPPDATA ("dust-tests-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $testRoot | Out-Null
+$env:TEMP = $testRoot
+$env:TMP = $testRoot
 $fixture = New-TemporaryFile
 try {
     if ((Get-Acl $fixture.FullName).GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $sid) {
