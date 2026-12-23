@@ -177,6 +177,25 @@ fn serve_session(
                 break;
             }
         };
+        if matches!(request, Request::Storage { .. }) {
+            ensure!(seq == 1, "Storage requires a fresh session");
+            let usage = dust::wsl_usage(&AtomicBool::new(false))?;
+            ensure!(
+                identity()? == (uid, username.clone()),
+                "WSL identity changed"
+            );
+            return write_frame(
+                &mut output,
+                &Reply::Storage {
+                    protocol: PROTOCOL,
+                    version: VERSION.into(),
+                    seq,
+                    uid,
+                    username,
+                    usage,
+                },
+            );
+        }
         user = Some((uid, username.clone()));
         let (discovered, reply) =
             match scan()
@@ -328,6 +347,54 @@ fn identity() -> Result<(u32, String)> {
 mod tests {
     use super::super::wire::decode;
     use super::*;
+
+    #[test]
+    fn reclaim_guest_one_shot() {
+        let mut input = vec![];
+        write_frame(
+            &mut input,
+            &Request::Storage {
+                protocol: PROTOCOL,
+                version: VERSION.into(),
+                seq: 1,
+            },
+        )
+        .unwrap();
+        write_frame(
+            &mut input,
+            &Request::Execute {
+                protocol: PROTOCOL,
+                version: VERSION.into(),
+                seq: 2,
+                revision: 1,
+            },
+        )
+        .unwrap();
+        for uid in [0, 1000] {
+            let mut output = vec![];
+            serve_session(
+                std::io::Cursor::new(input.clone()),
+                &mut output,
+                || Ok((uid, "tester".into())),
+                || panic!("unexpected cleanup scan"),
+            )
+            .unwrap();
+            let mut reader = output.as_slice();
+            let reply = decode(&read_frame(&mut reader).unwrap().unwrap(), 1).unwrap();
+            assert!(reader.is_empty());
+            if uid == 0 {
+                assert!(matches!(
+                    reply,
+                    Reply::Error {
+                        code: ErrorCode::Identity,
+                        ..
+                    }
+                ));
+            } else {
+                assert!(matches!(reply, Reply::Storage { uid: 1000, .. }));
+            }
+        }
+    }
 
     #[test]
     fn wsl_review_revision_helper() {

@@ -7,6 +7,22 @@ pub struct Args {
 
 #[derive(Debug, Clone, clap::Subcommand)]
 pub(super) enum Command {
+    /// Measure Windows allocation. Named interactive inspection can start Linux with consent.
+    Storage {
+        #[arg(long, value_name = "NAME", value_parser = distro_name)]
+        distro: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check offline readiness for a distribution. Live reclaim is unavailable.
+    Reclaim {
+        #[arg(long, value_name = "NAME", value_parser = distro_name)]
+        distro: String,
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, requires = "dry_run")]
+        json: bool,
+    },
     /// Install or update the bundled helper for one WSL 2 user.
     Setup {
         #[arg(long, value_name = "NAME")]
@@ -34,4 +50,15 @@ pub(super) enum Command {
         #[arg(long)]
         json: bool,
     },
+}
+
+fn distro_name(name: &str) -> Result<String, &'static str> {
+    if name.trim().is_empty()
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\\', ':'])
+        || name.contains(char::is_control)
+    {
+        return Err("expected a distribution name");
+    }
+    Ok(name.to_owned())
 }
