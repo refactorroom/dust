@@ -6,7 +6,7 @@
 <meta name="page-type" content="software">
 <meta name="site-kind" content="software">
 <title>Download Dust for macOS, Windows and Linux</title>
-<meta name="description" content="Download Dust 0.4.0 and follow the installation steps for the Mac app or the command line on macOS, Windows and Linux.">
+<meta name="description" content="Download Dust 0.5.0 and follow the installation steps for the Mac app or the command line on macOS, Windows and Linux.">
 <link rel="canonical" href="https://refactorroom.github.io/dust/download.html">
 <meta property="og:url" content="https://refactorroom.github.io/dust/download.html">
 <meta property="og:type" content="website">
@@ -67,13 +67,13 @@
         <h1 id="hero-h">Download Dust</h1>
         <p class="hero__lead">Scan developer caches with the Mac app or the CLI.</p>
         <div class="packages">
-          <a href="https://github.com/refactorroom/dust/releases/download/v0.4.0/Dust-0.4.0-macOS-arm64.pkg">Mac app <span>Apple Silicon · PKG</span></a>
-          <a href="https://github.com/refactorroom/dust/releases/download/v0.4.0/Dust-0.4.0-macOS-x86_64.pkg">Mac app <span>Intel · PKG</span></a>
-          <a href="https://github.com/refactorroom/dust/releases/download/v0.4.0/dust-universal-apple-darwin.tar.gz">macOS CLI <span>Universal · tar.gz</span></a>
-          <a href="https://github.com/refactorroom/dust/releases/download/v0.4.0/dust-x86_64-pc-windows-msvc.zip">Windows CLI <span>x64 · ZIP</span></a>
+          <a href="https://github.com/refactorroom/dust/releases/download/v0.5.0/Dust-0.5.0-macOS-arm64.pkg">Mac app <span>Apple Silicon · PKG</span></a>
+          <a href="https://github.com/refactorroom/dust/releases/download/v0.5.0/Dust-0.5.0-macOS-x86_64.pkg">Mac app <span>Intel · PKG</span></a>
+          <a href="https://github.com/refactorroom/dust/releases/download/v0.5.0/dust-universal-apple-darwin.tar.gz">macOS CLI <span>Universal · tar.gz</span></a>
+          <a href="https://github.com/refactorroom/dust/releases/download/v0.5.0/dust-x86_64-pc-windows-msvc.zip">Windows CLI <span>x64 · ZIP</span></a>
           <a href="#linux">Linux CLI <span>x64 / ARM64</span></a>
         </div>
-        <p class="hero__proof"><a class="btn btn--primary" href="#guide">Install Dust</a> <a href="https://github.com/refactorroom/dust/releases/download/v0.4.0/SHA256SUMS.txt">v0.4.0 checksums</a></p>
+        <p class="hero__proof"><a class="btn btn--primary" href="#guide">Install Dust</a> <a href="https://github.com/refactorroom/dust/releases/download/v0.5.0/SHA256SUMS.txt">v0.5.0 checksums</a></p>
       </div>
       <div class="hero__art span-6 start-7">
         <div class="silk" data-fx="silk-folds"></div>
@@ -87,15 +87,15 @@
   </section>
   <section class="section bg-dusk" id="guide" aria-labelledby="guide-h">
     <div class="wrap">
-      <h2 id="guide-h">Install Dust 0.4.0</h2>
+      <h2 id="guide-h">Install Dust 0.5.0</h2>
       <p class="t-lead">Save your archive in Downloads. The first scan leaves your files in place.</p>
       <div class="steps" id="macos">
         <h3>Mac app</h3>
-        <p>On macOS 14 or later, choose <a href="https://github.com/refactorroom/dust/releases/download/v0.4.0/Dust-0.4.0-macOS-arm64.pkg">Apple Silicon</a> or <a href="https://github.com/refactorroom/dust/releases/download/v0.4.0/Dust-0.4.0-macOS-x86_64.pkg">Intel</a> to match About This Mac. Quit Dust, open the package and follow Installer. Launch Dust from Applications. The app bypasses Trash when you confirm deletion. The package is unsigned. If macOS blocks it, <a href="https://github.com/refactorroom/dust/tree/v0.4.0#build-from-source">build it from source</a>.</p>
+        <p>On macOS 14 or later, choose <a href="https://github.com/refactorroom/dust/releases/download/v0.5.0/Dust-0.5.0-macOS-arm64.pkg">Apple Silicon</a> or <a href="https://github.com/refactorroom/dust/releases/download/v0.5.0/Dust-0.5.0-macOS-x86_64.pkg">Intel</a> to match About This Mac. Quit Dust, open the package and follow Installer. Launch Dust from Applications. The app bypasses Trash when you confirm deletion. The package is unsigned. If macOS blocks it, <a href="https://github.com/refactorroom/dust/tree/v0.5.0#build-from-source">build it from source</a>.</p>
       </div>
       <div class="steps">
         <h3>macOS CLI</h3>
-        <div><p>On Intel or Apple Silicon, download the <a href="https://github.com/refactorroom/dust/releases/download/v0.4.0/dust-universal-apple-darwin.tar.gz">universal archive</a> and run these commands in Terminal.</p>
+        <div><p>On Intel or Apple Silicon, download the <a href="https://github.com/refactorroom/dust/releases/download/v0.5.0/dust-universal-apple-darwin.tar.gz">universal archive</a> and run these commands in Terminal.</p>
         <pre class="app-frame" data-visual><code>cd ~/Downloads
 tar -xzf dust-universal-apple-darwin.tar.gz
 install -d ~/.local/bin
@@ -104,15 +104,15 @@ install -m 755 dust ~/.local/bin/dust
       </div>
       <div class="steps" id="windows">
         <h3>Windows CLI</h3>
-        <div><p>On x64 Windows, download the <a href="https://github.com/refactorroom/dust/releases/download/v0.4.0/dust-x86_64-pc-windows-msvc.zip">Windows ZIP</a>. Keep the helpers folder beside dust.exe for <a href="https://github.com/refactorroom/dust/blob/v0.4.0/README.md#experimental-wsl-2-commands-on-windows">experimental WSL 2 commands</a>. Open PowerShell in Downloads and run the following commands.</p>
+        <div><p>On x64 Windows, download the <a href="https://github.com/refactorroom/dust/releases/download/v0.5.0/dust-x86_64-pc-windows-msvc.zip">Windows ZIP</a>. Keep the helpers folder beside dust.exe for <a href="https://github.com/refactorroom/dust/blob/v0.5.0/README.md#experimental-wsl-2-commands-on-windows">experimental WSL 2 commands</a>. Open PowerShell in Downloads and run the following commands.</p>
         <pre class="app-frame"><code>Expand-Archive .\dust-x86_64-pc-windows-msvc.zip "$HOME\Dust"
 &amp; "$HOME\Dust\dust.exe" scan</code></pre></div>
       </div>
       <div class="steps" id="linux">
         <h3>Linux CLI</h3>
-        <p>Download the <a href="https://github.com/refactorroom/dust/releases/download/v0.4.0/dust-x86_64-unknown-linux-gnu.tar.gz">x64 archive</a> or <a href="https://github.com/refactorroom/dust/releases/download/v0.4.0/dust-aarch64-unknown-linux-gnu.tar.gz">ARM64 archive</a>. Extract it, open a terminal in the extracted folder and run <code>./dust scan</code>.</p>
+        <p>Download the <a href="https://github.com/refactorroom/dust/releases/download/v0.5.0/dust-x86_64-unknown-linux-gnu.tar.gz">x64 archive</a> or <a href="https://github.com/refactorroom/dust/releases/download/v0.5.0/dust-aarch64-unknown-linux-gnu.tar.gz">ARM64 archive</a>. Extract it, open a terminal in the extracted folder and run <code>./dust scan</code>.</p>
       </div>
-      <div><a class="btn btn--secondary" href="https://github.com/refactorroom/dust/releases/tag/v0.4.0">View release notes</a></div>
+      <div><a class="btn btn--secondary" href="https://github.com/refactorroom/dust/releases/tag/v0.5.0">View release notes</a></div>
     </div>
   </section>
 </main>

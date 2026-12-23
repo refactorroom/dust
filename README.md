@@ -2,7 +2,7 @@
 
 # dust
 
-See which developer caches take up the most space on **macOS**, **Linux**, and **Windows**. The CLI and terminal checklist default to Trash. The macOS desktop app permanently deletes only reviewed items. See the [0.4.0 release notes](docs/releases/0.4.0.md).
+See which developer caches take up the most space on **macOS**, **Linux**, and **Windows**. The CLI and terminal checklist default to Trash. The macOS desktop app permanently deletes only reviewed items. See the [0.5.0 release notes](docs/releases/0.5.0.md).
 
 ![The dust app scanning sample caches, showing a size breakdown and highlighting individual rows](docs/images/dust.gif)
 
@@ -20,9 +20,9 @@ See which developer caches take up the most space on **macOS**, **Linux**, and *
 
 ### macOS Desktop App
 
-On macOS 14 or later, download the installer from [GitHub Releases](../../releases). Choose `Dust-0.4.0-macOS-arm64.pkg` for Apple Silicon or `Dust-0.4.0-macOS-x86_64.pkg` for Intel.
+On macOS 14 or later, download the installer from [GitHub Releases](../../releases). Choose `Dust-0.5.0-macOS-arm64.pkg` for Apple Silicon or `Dust-0.5.0-macOS-x86_64.pkg` for Intel.
 
-Quit Dust and open the package to see what changed. If Dust is already in `/Applications/Dust.app`, Installation Type shows **Update Dust to 0.4.0**. Otherwise it shows **Install Dust 0.4.0**. Your caches and shell commands stay untouched.
+Quit Dust and open the package to see what changed. If Dust is already in `/Applications/Dust.app`, Installation Type shows **Update Dust to 0.5.0**. Otherwise it shows **Install Dust 0.5.0**. Your caches and shell commands stay untouched.
 
 The app opens with a global scan. Review Cleanup opens a preview for eligible caches. If a cache reports an access issue, **Full Disk Access Help** explains how to open System Settings. Enabling Full Disk Access grants broad access to private files. Reopen Dust or rescan after changing the setting. Actual access, ownership and scope checks still apply. **Permanently Delete** bypasses Trash and cannot be undone. Cancel to keep the files.
 
