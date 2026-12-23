@@ -332,6 +332,88 @@ impl Snapshot {
         }
         count == self.entries.len()
     }
+    // Go owns all two-hex buckets and log.txt. The root, fuzz corpus and
+    // unrelated top-level files are outside the command's deletion scope.
+    pub(crate) fn go_build(build: &Path, home: &Path) -> std::io::Result<Self> {
+        platform::validate_root(build).map_err(std::io::Error::other)?;
+        require(build == platform::go_cache_fallback(home) && build.starts_with(home))?;
+        let path = build.canonicalize()?;
+        let root = home.canonicalize()?;
+        require(
+            path == root.join(build.strip_prefix(home).map_err(std::io::Error::other)?)
+                && path != root
+                && !platform::is_blocked_path(&path),
+        )?;
+        let ancestors = parents(&path)?;
+        let cache = stamp(&path)?;
+        require(cache.dir)?;
+        let device = cache.id.0;
+        #[cfg(target_os = "linux")]
+        let mount = mount_id(&path)?;
+        let mut entries = BTreeMap::from([(PathBuf::new(), cache)]);
+        for entry in walkdir::WalkDir::new(&path)
+            .min_depth(1)
+            .into_iter()
+            .filter_entry(|e| e.depth() != 1 || crate::cleaners::go::build_entry(e.file_name()))
+        {
+            let entry = entry?;
+            let p = entry.path();
+            let m = match stamp(p) {
+                // Go trims old files while other builds are running.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && entry.depth() > 1 => continue,
+                result => result?,
+            };
+            require(m.id.0 == device)?;
+            #[cfg(target_os = "linux")]
+            require(mount_id(p)? == mount)?;
+            let rel = p.strip_prefix(&path).unwrap();
+            let name = entry.file_name().to_string_lossy();
+            match entry.depth() {
+                1 if name == "log.txt" => require(!m.dir)?,
+                1 => require(m.dir && !protected(p))?,
+                2 => {
+                    // Go also stores executables in <hash>-d/<binary>.
+                    require(
+                        name.len() == 66
+                            && name
+                                .get(..64)
+                                .is_some_and(|hash| hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                            && (name.ends_with("-d") || (!m.dir && name.ends_with("-a"))),
+                    )?;
+                }
+                3 => require(
+                    !m.dir
+                        && !name.starts_with('.')
+                        && !name.ends_with(".key")
+                        && !name.ends_with(".pem"),
+                )?,
+                _ => return Err(std::io::Error::other("unexpected Go cache layout")),
+            }
+            entries.insert(rel.to_owned(), m);
+        }
+        Ok(Self {
+            path, root, provider: "go-build",
+            evidence: "go clean -cache clears all build and test entries, including new ones. Keeps modules and fuzz inputs".into(),
+            ancestors,
+            manifest: None,
+            entries,
+            risk: Recovery::Rebuildable,
+            wsl: false,
+        })
+    }
+
+    pub(crate) fn refresh_go_build(&self) -> std::io::Result<Self> {
+        let home = dirs::home_dir().ok_or_else(|| std::io::Error::other("home unavailable"))?;
+        let current = Self::go_build(&platform::go_cache_fallback(&home), &home)?;
+        require(
+            current.path == self.path
+                && current.root == self.root
+                && current.ancestors == self.ancestors
+                && current.entries[Path::new("")].id == self.entries[Path::new("")].id,
+        )?;
+        Ok(current)
+    }
+
     pub fn valid(&self) -> bool {
         #[cfg(target_os = "linux")]
         if self.wsl {
@@ -567,7 +649,7 @@ pub(crate) fn total<'a>(rows: impl Iterator<Item = &'a Target>) -> u64 {
     })
     .sum()
 }
-pub(crate) fn globals(plan: &mut Plan, c: Caches) {
+pub(crate) fn globals(plan: &mut Plan, c: Caches, mode: crate::DeleteMode) {
     use CleanCategory::*;
     let req = global_request(c);
 
@@ -588,7 +670,43 @@ pub(crate) fn globals(plan: &mut Plan, c: Caches) {
         return;
     }
     let Some(home) = dirs::home_dir() else { return };
-    let report = Plan::inspect(&req, &false.into());
+    let mut report = Plan::inspect(&req, &false.into());
+    if c.go && mode == crate::DeleteMode::Permanent {
+        let build = platform::go_cache_fallback(&home);
+        let overlapping_modules = report.rows.iter().any(|row| {
+            row.provider == "go"
+                && row.evidence.ends_with("GOMODCACHE")
+                && is_pinned_or_excluded(&build, std::slice::from_ref(&row.path), &[])
+        });
+        report.rows.retain(|row| {
+            if row.provider != "go" || row.path != build {
+                return true;
+            }
+            let snapshot = if !overlapping_modules
+                && row.complete
+                && row.warnings.is_empty()
+                && matches!(row.evidence.as_str(), "GOCACHE" | "go env" | "Go default")
+            {
+                Snapshot::go_build(&build, &home)
+                    .and_then(|s| {
+                        require(s.entries.values().any(|m| !m.dir))?;
+                        Ok(s)
+                    })
+                    .map_err(|e| e.to_string())
+            } else {
+                Err("Incomplete or unverified Go build cache".into())
+            };
+            plan.targets.push(Target {
+                wsl_row: None,
+                label: "Go Cache / Entire build and test cache".into(),
+                category: Go,
+                size: row.bytes.unwrap_or_default(),
+                action: crate::Action::Project(build.clone()),
+                snapshot,
+            });
+            false
+        });
+    }
     from_report(plan, &home, &report, None, None);
 }
 

@@ -4,10 +4,47 @@ use crate::cleaners::{
     clean_dirs_within, first_existing_dir, sum_existing_dir_sizes, CleanCategory, CleanResult,
     CleanStatus, Cleaner,
 };
-use crate::utils::{command_exists, run_command_capture};
+use crate::utils::command_exists;
 use crate::DeleteMode;
 
-/// Cleans Go build cache (`GOCACHE`) and module cache (`GOMODCACHE`).
+pub(crate) fn build_entry(name: &std::ffi::OsStr) -> bool {
+    name == "log.txt"
+        || name.to_str().is_some_and(|s| {
+            s.len() == 2
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
+}
+
+pub(crate) fn purge(build: &Path) -> Result<(), String> {
+    let (exe, path) = crate::query::tool_path("go", None, None)?;
+    let cwd = tempfile::tempdir().map_err(|e| e.to_string())?;
+    // Bind the command to the reviewed directory. In particular, GOFLAGS
+    // and the user's GOENV file must not add -modcache or -fuzzcache.
+    let output = std::process::Command::new(exe)
+        .args(["clean", "-cache"])
+        .current_dir(cwd.path())
+        .env("PATH", path)
+        .env("GOCACHE", build)
+        .env("GOENV", "off")
+        .env("GOTOOLCHAIN", "local")
+        .env("GOWORK", "off")
+        .env_remove("GOFLAGS")
+        .env_remove("BASH_ENV")
+        .env_remove("ENV")
+        .output()
+        .map_err(|e| format!("go clean -cache: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "go clean -cache ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+/// Discovers Go caches. Permanent cleanup preserves downloaded modules.
 pub struct GoCleaner {
     go_available: bool,
     cache_dirs: Vec<PathBuf>,
@@ -139,7 +176,20 @@ impl Cleaner for GoCleaner {
                 &self.allowed_root,
             ),
             DeleteMode::Permanent => {
-                match run_command_capture("go", &["clean", "-cache", "-testcache", "-modcache"]) {
+                let result = match self.cache_dirs.as_slice() {
+                    [build, modules]
+                        if build.starts_with(&self.allowed_root)
+                            && !self.allowed_root.as_os_str().is_empty()
+                            && !build.starts_with(modules)
+                            && !modules.starts_with(build) =>
+                    {
+                        crate::policy::Snapshot::go_build(build, &self.allowed_root)
+                            .map_err(|e| e.to_string())
+                            .and_then(|s| purge(&s.path))
+                    }
+                    _ => Err("unverified Go cache paths".into()),
+                };
+                match result {
                     Ok(_) => {
                         let after = self.estimate_size();
                         CleanResult {

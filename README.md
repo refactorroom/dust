@@ -68,7 +68,7 @@ Open **Review Cleanup** to check eligible paths and sizes. **Permanently Delete*
 
 Use **Rescan** (`⌘R`) to refresh the list. The bunny hops when the scan finishes. Turn on Reduce Motion in macOS Accessibility settings to skip the animations.
 
-Click a row with a chevron to see individual sizes and Clean buttons. Go separates modules, build and test results, and fuzz data. Cargo, npm, and Xcode DerivedData also have separate cleanup options. The main row’s Clean button still cleans the whole group.
+Click a row with a chevron to see individual sizes and Clean buttons. Go reviews the entire build and test cache as one item. Confirming runs `go clean -cache`, which keeps downloaded modules and fuzz inputs. Active builds can refill the cache immediately. A pin or exclusion inside the cache blocks the whole purge.
 
 For Trash, local project folders, dry runs and scripts, use the terminal tools below. The previews use sample data.
 
@@ -261,7 +261,7 @@ dust --print-schedule weekly
 
 | Flag | Targets |
 | --- | --- |
-| `--go` | Go build and module caches from `go env`, with OS-native fallbacks (`~/Library/Caches/go-build` on macOS, `$XDG_CACHE_HOME/go-build` on Linux, `%LocalAppData%\go-build` on Windows, and `~/go/pkg/mod`) |
+| `--go` | Permanent cleanup runs `go clean -cache` for the verified default Go build cache, including entries added after review. Downloaded modules and fuzz inputs are kept. Trash uses reviewed buckets. |
 | `--rust` | `registry/cache`, `registry/src`, `git/checkouts` and `git/db` under `$CARGO_HOME` or `~/.cargo`. Installed binaries are preserved. |
 | `--node` | npm, pnpm, Yarn, Bun and Playwright |
 | `--python` | pip and uv inspection |

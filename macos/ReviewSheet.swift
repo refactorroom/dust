@@ -87,6 +87,7 @@ struct ReviewSheet: View {
     @LocalState private var hoveredGroup: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var purgesGo: Bool { rows.contains { $0.groupName == "Go Cache" } }
     private var isTrash: Bool { review.mode == "trash" }
     private var accentColor: Color { isTrash ? ocean : crimson }
     private var bannerTextColor: Color { isTrash ? ocean : crimsonInk }
@@ -138,7 +139,7 @@ struct ReviewSheet: View {
                          : "Permanently delete \(review.count) \(itemWord)?")
                         .font(.system(size: 17, weight: .bold, design: .rounded))
                         .foregroundStyle(ink)
-                    Text(size(review.bytes) + (isTrash ? " will be moved to Trash" : " will be freed immediately"))
+                    Text(size(review.bytes) + (isTrash ? " will be moved to Trash" : purgesGo ? " estimated" : " will be freed immediately"))
                         .font(.system(size: 13.5, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(muted)
@@ -152,6 +153,8 @@ struct ReviewSheet: View {
                     .foregroundStyle(accentColor)
                 Text(isTrash
                      ? "Items can be restored from Trash."
+                     : purgesGo
+                     ? "Permanent deletion includes the entire Go build cache, even new entries. Downloaded modules are kept."
                      : "This cannot be undone. Files bypass Trash and are removed immediately.")
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(bannerTextColor)

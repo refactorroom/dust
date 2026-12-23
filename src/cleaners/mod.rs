@@ -9,7 +9,7 @@ use crate::{Caches, DeleteMode};
 mod custom;
 pub(crate) use custom::CustomCacheCleaner;
 mod docker;
-mod go;
+pub(crate) mod go;
 mod jvm;
 #[cfg(target_os = "linux")]
 mod linux;

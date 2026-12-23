@@ -75,12 +75,25 @@ impl ConfirmedPlan {
                 } else {
                     match pins {
                         Err(reason) => CleanStatus::Skipped(reason.to_owned()),
-                        Ok(_) if !s.valid() => CleanStatus::Skipped(
-                            "identity, ownership, evidence or contents changed".into(),
-                        ),
                         Ok(pins) if policy::is_pinned_or_excluded(&s.path, pins, &[]) => {
                             CleanStatus::Skipped("pinned path".into())
                         }
+                        Ok(_) if s.provider == "go-build" => {
+                            if self.0.mode() != DeleteMode::Permanent {
+                                CleanStatus::Skipped("Go purge requires permanent mode".into())
+                            } else {
+                                match purge_go(s, stopped) {
+                                    Ok(n) => {
+                                        bytes = n;
+                                        CleanStatus::Deleted
+                                    }
+                                    Err(status) => status,
+                                }
+                            }
+                        }
+                        Ok(_) if !s.valid() => CleanStatus::Skipped(
+                            "identity, ownership, evidence or contents changed".into(),
+                        ),
                         Ok(_) if stopped() => CleanStatus::Cancelled,
                         Ok(_) => {
                             let result = match self.0.mode() {
@@ -129,6 +142,30 @@ impl ConfirmedPlan {
             })
             .collect()
     }
+}
+
+fn purge_go(s: &Snapshot, stopped: impl Fn() -> bool) -> Result<u64, CleanStatus> {
+    let measure = || -> Result<u64, CleanStatus> {
+        let current = s
+            .refresh_go_build()
+            .map_err(|e| CleanStatus::Skipped(format!("Cannot verify Go build cache: {e}")))?;
+        let mut seen = std::collections::HashSet::new();
+        Ok(current
+            .entries
+            .values()
+            .filter(|m| !m.dir && seen.insert(m.id))
+            .map(|m| m.len)
+            .sum::<u64>())
+    };
+    let before = measure()?;
+    if stopped() {
+        return Err(CleanStatus::Cancelled);
+    }
+    crate::cleaners::go::purge(&s.path).map_err(CleanStatus::Error)?;
+    let after = measure().map_err(|_| {
+        CleanStatus::Error("Go cleanup finished but remaining bytes could not be verified".into())
+    })?;
+    Ok(before.saturating_sub(after))
 }
 
 // Never recursively delete an open-ended directory. A late addition makes

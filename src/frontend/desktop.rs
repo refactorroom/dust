@@ -53,8 +53,10 @@ fn send(value: serde_json::Value) -> io::Result<()> {
     out.flush()
 }
 fn session(cli: &Cli) -> anyhow::Result<()> {
-    let mut review = Plan::scan(Caches::ALL, None)
-        .with_exclusions(&cli.load_config()?.exclude)
+    let config = cli.load_config()?;
+    let mut review = Plan::scan_for_mode(Caches::ALL, &[], &[], DeleteMode::Permanent)
+        .with_exclusions(&config.exclude)
+        .with_exclusions(&config.pins)
         .review(DeleteMode::Permanent);
     let session = std::collections::hash_map::RandomState::new().hash_one(std::process::id());
     let ids: Vec<_> = (0..review.items().len())

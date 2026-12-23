@@ -43,7 +43,7 @@ pub struct Cli {
     #[arg(long)]
     pub all: bool,
 
-    /// Review Go caches. Only verified build buckets are eligible by default.
+    /// Review Go caches. Permanent cleanup runs `go clean -cache` and keeps modules.
     #[arg(long)]
     pub go: bool,
 
@@ -335,8 +335,18 @@ pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
     } else {
         &[]
     };
-    let plan = Plan::scan_with_config(cli.caches(), custom_caches, &project_configs)
-        .with_exclusions(&config.exclude);
+    let plan = Plan::scan_for_mode(
+        cli.caches(),
+        custom_caches,
+        &project_configs,
+        if cli.permanent {
+            DeleteMode::Permanent
+        } else {
+            mode
+        },
+    )
+    .with_exclusions(&config.exclude)
+    .with_exclusions(&config.pins);
     if let Some(spinner) = spinner {
         for result in &plan.skipped {
             if let CleanStatus::Skipped(reason) = &result.status {

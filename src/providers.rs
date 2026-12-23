@@ -154,7 +154,11 @@ impl Provider for &'static str {
                                         home.join("go/pkg/mod")
                                     }
                                 } else {
-                                    evidence[i] = "go env";
+                                    evidence[i] = if i == 0 {
+                                        "go env"
+                                    } else {
+                                        "go env GOMODCACHE"
+                                    };
                                     PathBuf::from(line)
                                 });
                             }

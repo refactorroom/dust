@@ -27,7 +27,7 @@ extension Cache {
     var style: (symbol: String, detail: String, color: Color) {
         switch groupName {
         case "Rust Cargo Cache": return ("gearshape", "Registry packages and Git sources", Color(red: 0.76, green: 0.27, blue: 0.14))
-        case "Go Cache": return ("chevron.left.forwardslash.chevron.right", "Modules, builds, tests and fuzzing", Color(red: 0.00, green: 0.62, blue: 0.78))
+        case "Go Cache": return ("chevron.left.forwardslash.chevron.right", "Builds and tests · Keeps downloaded modules", Color(red: 0.00, green: 0.62, blue: 0.78))
         case "gopls": return ("text.magnifyingglass", "Go language server index cache", Color(red: 0.06, green: 0.46, blue: 0.43))
         case "golangci-lint": return ("checkmark.seal", "Go linter analysis cache", Color(red: 0.05, green: 0.56, blue: 0.53))
         case "npm Cache": return ("shippingbox", "Downloaded Node packages", Color(red: 0.78, green: 0.21, blue: 0.21))
@@ -107,6 +107,9 @@ struct Dashboard: View {
                 let results = try await cleaner.run(selection)
                 let errors = results.filter { !$0.error.isEmpty }
                 message = "Deleted \(results.count - errors.count) of \(results.count) items"
+                if errors.isEmpty && reviewedRows.contains(where: { $0.groupName == "Go Cache" }) {
+                    message += " · \(size(results.total)) removed"
+                }
                 if !errors.isEmpty {
                     failure = FailureReport(message: message, errors: errors)
                 }

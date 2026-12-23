@@ -172,8 +172,19 @@ impl Plan {
         custom_caches: &[CustomCacheConfig],
         projects: &[ScanConfig],
     ) -> Self {
+        Self::scan_for_mode(caches, custom_caches, projects, DeleteMode::Trash)
+    }
+
+    /// Permanent Go cleanup reviews the whole build cache as one command.
+    #[must_use]
+    pub fn scan_for_mode(
+        caches: Caches,
+        custom_caches: &[CustomCacheConfig],
+        projects: &[ScanConfig],
+        mode: DeleteMode,
+    ) -> Self {
         let mut plan = Self::default();
-        policy::globals(&mut plan, caches);
+        policy::globals(&mut plan, caches, mode);
         if !custom_caches.is_empty() {
             if let Some(home) = dirs::home_dir() {
                 for custom in custom_caches {
