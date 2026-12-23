@@ -20,7 +20,7 @@ fn isolated_home_command(home: &std::path::Path) -> Command {
         .env("XDG_CACHE_HOME", home.join(".cache"))
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
-        .env("LOCALAPPDATA", home.join("AppData/Local"))
+        .env("LOCALAPPDATA", home.join("AppData").join("Local"))
         .env("DUST_HISTORY_FILE", home.join("history.jsonl"));
     cmd
 }
@@ -874,6 +874,14 @@ fn projects_subcommands_scan_list_pin_and_clean_respect_policy() {
     std::fs::write(proj_c.join("package.json"), "{}").unwrap();
     std::fs::write(proj_c.join("node_modules/pkg/index.js"), vec![0u8; 2048]).unwrap();
 
+    // Windows known-folder lookup needs an existing Local AppData directory
+    // and a normal drive path for the simulated user profile.
+    #[cfg(windows)]
+    let home = {
+        std::fs::create_dir_all(tmp.path().join("AppData").join("Local")).unwrap();
+        tmp.path().to_owned()
+    };
+    #[cfg(not(windows))]
     let home = tmp.path().canonicalize().unwrap();
     let run = |args: &[&str]| isolated_home_command(&home).args(args).output().unwrap();
 
