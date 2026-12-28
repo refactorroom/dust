@@ -24,6 +24,12 @@ fn isolated(name: &str, run: impl FnOnce(&Path)) {
             dust::default_history_path().unwrap(),
             cwd.join("history.jsonl")
         );
+        #[cfg(windows)]
+        assert_eq!(
+            dirs::data_local_dir().unwrap().canonicalize().unwrap(),
+            cwd.join("AppData").join("Local").canonicalize().unwrap(),
+            "worktree locks must stay in the fixture profile"
+        );
         let scratch = tempfile::tempdir_in(cwd).unwrap();
         run(scratch.path());
         return;
@@ -33,6 +39,14 @@ fn isolated(name: &str, run: impl FnOnce(&Path)) {
     #[cfg(unix)]
     let home = home.canonicalize().unwrap();
     let mut child = Command::new(env::current_exe().unwrap());
+    #[cfg(windows)]
+    {
+        // Windows checks that the known folder exists when resolving Local
+        // AppData. Keep USERPROFILE on a normal drive path for the shell.
+        let local = home.join("AppData").join("Local");
+        fs::create_dir_all(&local).unwrap();
+        child.env("LOCALAPPDATA", local);
+    }
     for (key, _) in env::vars_os() {
         if key
             .to_string_lossy()
