@@ -488,7 +488,7 @@ pub(crate) fn run_history(json: bool) -> anyhow::Result<()> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     // Combined reviews log individual attempts, unlike the native run log.
-    entries.retain(|entry| entry.environment.is_none());
+    entries.retain(|entry| entry.environment.is_none() || entry.mode.starts_with("worktree-"));
     let summary = dust::summarize_history(&entries, now_unix);
 
     if json {

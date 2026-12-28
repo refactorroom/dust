@@ -2,7 +2,7 @@
 
 # dust
 
-See which developer caches take up the most space on **macOS**, **Linux**, and **Windows**. The CLI and terminal checklist default to Trash. The macOS desktop app permanently deletes only reviewed items. See the [0.5.2 release notes](docs/releases/0.5.2.md).
+See which developer caches take up the most space on **macOS**, **Linux**, and **Windows**. The CLI and terminal checklist default to Trash. The [Worktree Cleaner](#worktree-cleaner) in this source build can move generated files to Trash or remove a reviewed Git checkout while keeping its branch. See the [0.5.2 release notes](docs/releases/0.5.2.md).
 
 ![The dust app scanning sample caches, showing a size breakdown and highlighting individual rows](docs/images/dust.gif)
 
@@ -62,15 +62,15 @@ open ./build/Dust.app
 
 `make build` is an alias for `make app`. Run `make installer` to create a package for your Mac’s architecture and a matching SHA-256 checksum in `build/`.
 
-The macOS app includes a **Global Caches** view and a **Project Explorer** tab (with folder picker, Trash review, `⌘R` refresh, keyboard navigation, and Reduce Motion support).
+The macOS app includes **Global Caches**, **Projects** and **Worktrees**. Choose a folder to inspect local projects or linked Git checkouts. Project and worktree artifact reviews use Trash.
 
-Open **Review Cleanup** to check eligible paths and sizes. **Permanently Delete** bypasses Trash. Choose Cancel to leave files in place.
+In **Global Caches**, open **Review Cleanup** to check eligible paths and sizes. **Permanently Delete** bypasses Trash. Choose Cancel to leave files in place.
 
 Use **Rescan** (`⌘R`) to refresh the list. The bunny hops when the scan finishes. Turn on Reduce Motion in macOS Accessibility settings to skip the animations.
 
 Click a row with a chevron to see individual sizes and Clean buttons. Go reviews the entire build and test cache as one item. Confirming runs `go clean -cache`, which keeps downloaded modules and fuzz inputs. Active builds can refill the cache immediately. A pin or exclusion inside the cache blocks the whole purge.
 
-For Trash, local project folders, dry runs and scripts, use the terminal tools below. The previews use sample data.
+Use the terminal tools below for dry runs and scripts. The previews use sample data.
 
 ### Windows and Linux (Desktop GUI)
 
@@ -248,6 +248,38 @@ dust projects unpin ~/Workspaces/critical-repo
 - `list`: Filters by `--search` substring and `--stack` (`rust`, `node`, `python`, `mixed`), and sorts by `--sort` (`size`, `oldest`, `newest`, `name`).
 - `clean`: Previews (`-n` / `--dry-run`) or cleans eligible artifacts (`--trash` or `--permanent`, with `--yes` for non-interactive runs), rechecking pinned paths at execution time.
 - `pin` / `unpin`: Persists pinned project or artifact paths in `config.toml` (`pins`) so they are skipped during cleanup.
+
+### Worktree Cleaner
+
+Open **Worktrees** on desktop and choose a folder, or select **Scan Codex Worktrees**. You can also scan explicit locations from the CLI. Include any separate worktree locations you want to inspect. Dust reports linked checkouts outside the selected roots without scanning their files.
+
+```sh
+dust worktrees scan ~/.codex/worktrees
+dust worktrees scan ~/Projects/example/.worktrees --json
+```
+
+Review a single directory using its path relative to a checkout. Replace the example paths with ones from your scan.
+
+```sh
+checkout="$HOME/.codex/worktrees/example/my-repo"
+dust worktrees clean-builds "$checkout" target --dry-run
+dust worktrees clean-builds "$checkout" .scratch/ci/linux-target --dry-run
+dust worktrees clean-builds "$checkout" apps/web/.next --dry-run
+dust worktrees clean-dependencies "$checkout" node_modules --dry-run
+dust worktrees remove "$checkout" --base main --dry-run
+```
+
+Omit `--dry-run` to review interactively. Cancel by pressing Enter. Each action has a separate confirmation. No unattended cleanup or force option is available.
+
+- **Clean Builds** reviews ignored Cargo `target` and `*-target` directories, Next.js `.next` and Nuxt `.nuxt` with recognizable output and a matching manifest.
+- **Clean Dependencies** reviews local npm `node_modules` installations backed by matching lockfiles. Linked stores, unknown installation layouts and detected local edits block cleanup. Lockfiles and dates alone cannot prove that every installed file is unchanged. Python environments are inspection-only.
+- **Remove Worktree** requires at least 30 full days since the latest verified tracked-file or local checkout activity. Select a different local base branch. An unmerged branch needs a separate acknowledgment. Git removes the checkout directly and retains the local branch. **This bypasses Trash.** A missing original parent can prevent restoring earlier Trash moves.
+
+For a custom Cargo directory such as `linux-target`, Dust looks for a Cargo cache marker and matches build fingerprints to the nearest named package in the checkout. A workspace-only manifest, unknown output, an active build lock or a hard link outside the directory blocks the move. Internal hard links count once. Only the selected build directory goes to Trash.
+
+Close active builds, editors and agents first. Dust can detect open files and locks on supported systems, but cannot see every unsaved editor buffer. A detached HEAD, missing activity evidence, changed files, untracked or ignored data (including generated files) or an uncertain registration blocks removal. Review artifacts separately, then rescan. Dust never discards ignored files as part of a removal review.
+
+Artifact cleanup uses Trash or Recycle Bin and keeps the checkout. A move may free no space until you empty Trash yourself. Pins, exclusions and Git locks still apply. Older project cleanup commands skip linked or ambiguous Git checkouts. Use `dust --history --json` for outcomes and logical byte counts. See the [platform checks](docs/releases/worktree-cleaner-checks.md).
 
 ### Scripting, History, and Scheduled Runs
 

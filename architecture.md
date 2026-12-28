@@ -12,6 +12,8 @@ src/
 ├── platform.rs         Non-lossy path identity and file manager reveal checks
 ├── policy.rs           Recovery classification and identity snapshots
 ├── projects.rs         Project Explorer discovery, ownership, git guard and planning
+├── worktrees/          Linked checkout inventory, Git evidence, busy checks and review
+├── worktree_artifacts.rs  Build and dependency validation for linked checkouts
 ├── review.rs           Selection, preview and confirmation
 ├── execution.rs        Revalidation, execution-time pin recheck and deletion
 ├── recycle.rs          Native Trash, journal and restore
@@ -22,17 +24,20 @@ src/
     ├── cli.rs          Argument parsing and noninteractive cleanup
     ├── desktop.rs      Swift protocol adapter (--desktop and --desktop-projects)
     ├── projects.rs     `dust projects` subcommands (scan, list, clean, pin, unpin)
+    ├── worktrees.rs    Worktree CLI and Swift review protocol
     ├── ui.rs           CLI output and shared formatting
     └── tui/
         ├── mod.rs      State, input, terminal lifecycle and worker
         └── render.rs   Ratatui layout and drawing
 desktop/
 ├── Cargo.toml          Standalone workspace for Windows/Linux desktop GUI
-└── src/                Pure-Rust egui/eframe + rfd Project Explorer shell
+└── src/                Rust desktop UI for projects and worktrees
 tests/
 ├── structure.rs        Module ownership and file placement
 ├── architecture.rs     Library contracts without frontend dependencies
 ├── projects_explorer.rs Cross-platform Project Explorer acceptance suite
+├── worktree_artifacts.rs  Artifact checks and legacy cleanup isolation
+├── worktree_removal.rs    Git, Trash and branch retention tests
 └── cli.rs              Binary behavior in temporary homes
 macos/                  Swift app and packaging
 ```
@@ -43,11 +48,16 @@ Cargo uses [the binary path in Cargo.toml](Cargo.toml) to keep the frontend modu
 
 ```mermaid
 flowchart TD
-    Swift["macOS app · SwiftUI"] -->|"dust-cli --desktop / --desktop-projects"| Main
+    Swift["macOS app · SwiftUI"] -->|"dust-cli"| Main
     DesktopShell["Windows/Linux GUI · desktop/ (egui/eframe + rfd)"] -->|"dust library"| Projects["Project Explorer · projects.rs"]
     Shell["Shell"] --> Main["src/frontend/main.rs"]
     Main --> CLI["CLI · cli.rs"]
     Main --> ProjectsCLI["Projects CLI · frontend/projects.rs"]
+    Main --> WorktreesCLI["Worktree CLI and Swift protocol"]
+    WorktreesCLI --> Worktrees["Worktree reviews · worktrees/"]
+    DesktopShell --> Worktrees
+    Worktrees --> Artifacts["Artifact checks and native Trash"]
+    Worktrees --> Git["Git worktree remove"]
     Main --> TUI["Checklist · tui/mod.rs"]
     Main --> Desktop["Desktop protocol · desktop.rs"]
     CLI --> Plan["Plan::scan → CleanupPlan → ConfirmedPlan"]

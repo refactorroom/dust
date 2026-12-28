@@ -5,6 +5,7 @@ mod inspect;
 mod projects;
 mod tui;
 mod ui;
+mod worktrees;
 #[cfg(any(windows, target_os = "linux", test))]
 mod wsl;
 

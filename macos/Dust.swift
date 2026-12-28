@@ -52,6 +52,7 @@ typealias LocalState<Value> = State<Value>
 private enum DashboardTab: String, CaseIterable, Identifiable {
     case global = "Global Caches"
     case projects = "Projects"
+    case worktrees = "Worktrees"
 
     var id: String { rawValue }
 }
@@ -68,11 +69,14 @@ struct Dashboard: View {
     @LocalState private var showingAccessHelp = false
     @LocalState private var busy = true
     @LocalState private var projectsBusy = false
+    @LocalState private var worktreesBusy = false
     @LocalState private var status = "Scanning caches…"
     @LocalState private var projectsStatus = "Choose folders to scan"
+    @LocalState private var worktreesStatus = "Choose a location"
     @LocalState private var failure: FailureReport?
     @LocalState private var scan = 0
     @LocalState private var projectRescan = 0
+    @LocalState private var worktreeRescan = 0
     @LocalState private var hop = 0
     @LocalState private var expanded: Set<String> = []
     @LocalState private var hovered: String?
@@ -133,11 +137,19 @@ struct Dashboard: View {
     }
 
     private var activeBusy: Bool {
-        tab == .global ? busy : projectsBusy
+        switch tab {
+        case .global: busy
+        case .projects: projectsBusy
+        case .worktrees: worktreesBusy
+        }
     }
 
     private var activeStatus: String {
-        tab == .global ? status : projectsStatus
+        switch tab {
+        case .global: status
+        case .projects: projectsStatus
+        case .worktrees: worktreesStatus
+        }
     }
 
     var body: some View {
@@ -153,16 +165,20 @@ struct Dashboard: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 220)
-                .padding(.leading, 8)
-                Spacer()
+                .font(.body)
+                .frame(width: 334)
+                .padding(.leading, 4)
+                Spacer(minLength: 0)
                 if activeBusy { ProgressView().controlSize(.small) }
-                Text(activeStatus).font(.callout).foregroundStyle(muted)
+                Text(activeStatus).font(.callout).foregroundStyle(muted).lineLimit(1).help(activeStatus)
                 Button {
-                    if tab == .global {
+                    switch tab {
+                    case .global:
                         Task { await refresh() }
-                    } else {
+                    case .projects:
                         projectRescan += 1
+                    case .worktrees:
+                        worktreeRescan += 1
                     }
                 } label: {
                     Label("Rescan", systemImage: "arrow.clockwise")
@@ -187,9 +203,21 @@ struct Dashboard: View {
                 .allowsHitTesting(tab == .projects)
                 .accessibilityHidden(tab != .projects)
                 .disabled(tab != .projects)
+
+                WorktreesView(
+                    mascot: Self.mascot,
+                    rescanTrigger: worktreeRescan,
+                    hop: $hop,
+                    busy: $worktreesBusy,
+                    status: $worktreesStatus
+                )
+                .opacity(tab == .worktrees ? 1 : 0)
+                .allowsHitTesting(tab == .worktrees)
+                .accessibilityHidden(tab != .worktrees)
+                .disabled(tab != .worktrees)
             }
         }
-        .padding(.horizontal, 28).frame(minWidth: 550, minHeight: 450)
+        .padding(.horizontal, 28).frame(minWidth: 600, minHeight: 450)
         .foregroundStyle(ink).background(surface)
         .task { await refresh() }
         .alert("Full Disk Access Help", isPresented: $showingAccessHelp) {

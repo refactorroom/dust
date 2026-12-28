@@ -324,15 +324,15 @@ private struct ProjectPreviewPayload: Encodable, Sendable {
     }
 }
 
-private final class ProjectProcessSession: @unchecked Sendable {
+final class DustProcessSession: @unchecked Sendable {
     private let process: Process
     private let input: FileHandle
     private let output: FileHandle
     private let writeLock = NSLock()
     private var isClosed = false
 
-    init() throws {
-        let (task, writeHandle, readHandle) = try makeDustProcess(arguments: ["--desktop-projects"])
+    init(arguments: [String]) throws {
+        let (task, writeHandle, readHandle) = try makeDustProcess(arguments: arguments)
         self.process = task
         self.input = writeHandle
         self.output = readHandle
@@ -374,22 +374,22 @@ private final class ProjectProcessSession: @unchecked Sendable {
 }
 
 actor ProjectCleaner {
-    private var session: ProjectProcessSession?
+    private var session: DustProcessSession?
     private var isBusy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
-    private func ensureRunning() throws -> ProjectProcessSession {
+    private func ensureRunning() throws -> DustProcessSession {
         if let session, session.isRunning {
             return session
         }
         session?.close()
-        let fresh = try ProjectProcessSession()
+        let fresh = try DustProcessSession(arguments: ["--desktop-projects"])
         session = fresh
         return fresh
     }
 
     private func withSerialIO<T: Sendable>(
-        _ operation: @Sendable @escaping (ProjectProcessSession) throws -> T
+        _ operation: @Sendable @escaping (DustProcessSession) throws -> T
     ) async throws -> T {
         while isBusy {
             await withCheckedContinuation { cont in

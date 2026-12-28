@@ -47,13 +47,35 @@ impl ScanReport {
     }
 }
 
+pub(crate) fn identity(path: &Path, meta: &std::fs::Metadata) -> std::io::Result<(u64, u64)> {
+    file_identity(path, meta, false).map(|info| info.id)
+}
+
+pub(crate) struct FileIdentity {
+    pub id: (u64, u64),
+    pub links: u64,
+    pub changed: Option<(i64, i64)>,
+}
+
 #[cfg(unix)]
-pub(crate) fn identity(_: &Path, meta: &std::fs::Metadata) -> std::io::Result<(u64, u64)> {
+pub(crate) fn file_identity(
+    _: &Path,
+    meta: &std::fs::Metadata,
+    track_writes: bool,
+) -> std::io::Result<FileIdentity> {
     use std::os::unix::fs::MetadataExt;
-    Ok((meta.dev(), meta.ino()))
+    Ok(FileIdentity {
+        id: (meta.dev(), meta.ino()),
+        links: meta.nlink(),
+        changed: track_writes.then(|| (meta.ctime(), meta.ctime_nsec())),
+    })
 }
 #[cfg(windows)]
-pub(crate) fn identity(path: &Path, _: &std::fs::Metadata) -> std::io::Result<(u64, u64)> {
+pub(crate) fn file_identity(
+    path: &Path,
+    _: &std::fs::Metadata,
+    track_writes: bool,
+) -> std::io::Result<FileIdentity> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::*;
     let file = std::fs::OpenOptions::new()
@@ -65,10 +87,35 @@ pub(crate) fn identity(path: &Path, _: &std::fs::Metadata) -> std::io::Result<(u
     if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok((
-        info.dwVolumeSerialNumber as u64,
-        ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
-    ))
+    let changed = if track_writes {
+        let mut basic = FILE_BASIC_INFO::default();
+        // SAFETY: query the same live, non-following handle with a sized output buffer.
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileBasicInfo,
+                (&mut basic as *mut FILE_BASIC_INFO).cast(),
+                std::mem::size_of_val(&basic) as u32,
+            )
+        } == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Some((
+            basic.ChangeTime / 10_000_000,
+            (basic.ChangeTime % 10_000_000) * 100,
+        ))
+    } else {
+        None
+    };
+    Ok(FileIdentity {
+        id: (
+            info.dwVolumeSerialNumber as u64,
+            ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
+        ),
+        links: u64::from(info.nNumberOfLinks),
+        changed,
+    })
 }
 
 #[derive(Default)]

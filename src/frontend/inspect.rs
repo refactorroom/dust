@@ -22,6 +22,8 @@ pub enum Command {
     WslHelper,
     /// Explore, filter, pin, and clean project build artifacts.
     Projects(crate::projects::Args),
+    /// Inspect linked Git worktrees, review build or dependency cleanup, or retire a checkout.
+    Worktrees(crate::worktrees::Args),
     /// Restore a recorded Trash move without overwriting a replacement.
     Restore { id: String },
     /// Inspect caches without cleaning. Defaults to all supported global providers.
@@ -46,6 +48,9 @@ pub enum Command {
 
 impl Command {
     pub fn run(self, config_path: Option<PathBuf>) -> anyhow::Result<()> {
+        if let Self::Worktrees(args) = self {
+            return crate::worktrees::run(args, config_path);
+        }
         if let Self::Projects(args) = self {
             return crate::projects::run(args, config_path);
         }

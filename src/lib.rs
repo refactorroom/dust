@@ -30,7 +30,7 @@ pub use config::{
     save_config_to, unpin_path, ConfigError, CustomCacheConfig, DefaultsConfig, DustConfig,
 };
 pub use history::{
-    append_history, build_history_entry, default_history_path, read_history,
+    append_history, build_history_entry, default_history_path, format_unix_utc, read_history,
     record_cleanup_history, summarize_history, HistoryEntry, HistorySummary,
 };
 pub use measure::{ScanReport, ScanRow, Scope};
@@ -51,6 +51,8 @@ mod scanner;
 mod utils;
 pub use utils::Activity;
 mod walk;
+mod worktree_artifacts;
+pub mod worktrees;
 #[cfg(target_os = "linux")]
 mod wsl_scope;
 

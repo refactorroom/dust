@@ -144,7 +144,7 @@ fn read_attempts(path: &Path) -> anyhow::Result<Vec<HistoryEntry>> {
         }
         let entry: HistoryEntry = serde_json::from_str(&line)
             .with_context(|| format!("Invalid history record at line {}", index + 1))?;
-        if entry.environment.is_some() {
+        if entry.environment.is_some() && !entry.mode.starts_with("worktree-") {
             attempts.push(entry);
         }
     }

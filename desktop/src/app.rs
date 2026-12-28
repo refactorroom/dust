@@ -13,6 +13,8 @@ use dust::{
 };
 use eframe::egui;
 
+use crate::worktrees::Worktrees;
+
 #[derive(Debug, Clone)]
 pub struct ReviewItem {
     pub path: PathBuf,
@@ -560,16 +562,46 @@ impl AppState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Projects,
+    Worktrees,
+}
+
 pub struct DesktopApp {
     state: AppState,
+    worktrees: Worktrees,
+    tab: Tab,
 }
 
 impl DesktopApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         configure_fallback_fonts(&cc.egui_ctx);
+        Self::with_state(AppState::new_live())
+    }
+
+    fn with_state(state: AppState) -> Self {
         Self {
-            state: AppState::new_live(),
+            state,
+            worktrees: Worktrees::default(),
+            tab: Tab::Projects,
         }
+    }
+
+    fn navigation(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("navigation").show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.strong("Dust");
+                ui.separator();
+                let can_switch = self.state.review_modal.is_none() && !self.worktrees.busy();
+                ui.add_enabled_ui(can_switch, |ui| {
+                    ui.selectable_value(&mut self.tab, Tab::Projects, "Projects");
+                    ui.selectable_value(&mut self.tab, Tab::Worktrees, "Worktrees");
+                });
+            });
+            ui.add_space(4.0);
+        });
     }
 
     fn handle_keyboard(&mut self, ctx: &egui::Context) {
@@ -607,6 +639,11 @@ impl DesktopApp {
 impl eframe::App for DesktopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.state.poll_scan();
+        self.navigation(ctx);
+        match self.tab {
+            Tab::Worktrees => return self.worktrees.show(ctx),
+            Tab::Projects => {}
+        }
         self.handle_keyboard(ctx);
 
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
@@ -1048,7 +1085,20 @@ fn format_activity(activity: &Activity) -> String {
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
+// Escape controls in visible text, preserving the original identifiers for Dust.
+pub(crate) fn display(value: &str) -> String {
+    let mut text = String::with_capacity(value.len());
+    for c in value.chars() {
+        if c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            text.extend(c.escape_default());
+        } else {
+            text.push(c);
+        }
+    }
+    text
+}
+
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
     const GIB: f64 = MIB * 1024.0;
@@ -1315,7 +1365,7 @@ mod tests {
         state.run_scan_sync();
         assert!(state.open_review_for_selected_project());
 
-        let mut app = DesktopApp { state };
+        let mut app = DesktopApp::with_state(state);
         let ctx = egui::Context::default();
         let raw = egui::RawInput {
             modifiers: egui::Modifiers::CTRL,

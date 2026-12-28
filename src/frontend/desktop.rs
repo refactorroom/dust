@@ -3,6 +3,21 @@
 use crate::cli::Cli;
 use dust::{desktop_caches, CleanStatus, DesktopAction};
 
+/// Only a helper launched by its sibling app can confirm a desktop review.
+pub(crate) fn bundled_parent() -> bool {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
+    let Ok(helper) = std::env::current_exe() else {
+        return false;
+    };
+    let mut path = [0u8; 4096];
+    // SAFETY: proc_pidpath writes at most the supplied buffer length.
+    let len =
+        unsafe { libc::proc_pidpath(libc::getppid(), path.as_mut_ptr().cast(), path.len() as u32) };
+    len > 0
+        && helper.ends_with("Contents/MacOS/dust-cli")
+        && helper.with_file_name("Dust") == Path::new(OsStr::from_bytes(&path[..len as usize]))
+}
+
 pub(crate) fn run(cli: &Cli) -> anyhow::Result<()> {
     if !cli.dry_run && cli.permanent && cli.yes && cli.cache.is_empty() {
         anyhow::ensure!(

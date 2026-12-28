@@ -176,6 +176,7 @@ fn delete(
     mut done: impl FnMut(&policy::Stamp),
 ) -> io::Result<()> {
     let mut run = |base: &Path| {
+        let mut unlinked = std::collections::HashMap::new();
         for (rel, expected) in s.entries.iter().rev() {
             if stopped() {
                 return Err(io::ErrorKind::Interrupted.into());
@@ -189,7 +190,9 @@ fn delete(
             let current = s.entry_stamp(&path)?;
             if current.id != expected.id
                 || current.dir != expected.dir
-                || (!current.dir && current != *expected)
+                || (!current.dir
+                    && !current
+                        .matches_file(expected, unlinked.get(&expected.id).copied().unwrap_or(0)))
             {
                 return Err(io::Error::other("item changed during deletion"));
             }
@@ -197,6 +200,9 @@ fn delete(
             remove(&path, expected, rel.parent().map(|r| s.entries[r].id))?;
             #[cfg(windows)]
             remove(&path, expected)?;
+            if !expected.dir && expected.links > 1 {
+                *unlinked.entry(expected.id).or_insert(0u64) += 1;
+            }
             done(expected);
         }
         Ok(())

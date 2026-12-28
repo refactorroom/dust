@@ -116,26 +116,7 @@ struct HistoryJsonReport<'a> {
 }
 
 /// Formats a Unix timestamp (seconds since 1970-01-01 00:00:00 UTC) as `YYYY-MM-DD HH:MM UTC`.
-pub fn format_unix_utc(timestamp_unix: u64) -> String {
-    let days_since_epoch = (timestamp_unix / 86_400) as i64;
-    let secs_of_day = timestamp_unix % 86_400;
-    let hour = secs_of_day / 3600;
-    let minute = (secs_of_day % 3600) / 60;
-
-    // Howard Hinnant's civil_from_days algorithm.
-    let z = days_since_epoch + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(month <= 2);
-
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
-}
+pub use dust::format_unix_utc;
 
 /// Renders a human-readable cleanup history summary and recent runs table.
 pub fn render_history_report(entries: &[HistoryEntry], summary: &HistorySummary) -> String {
@@ -151,6 +132,18 @@ pub fn render_history_report(entries: &[HistoryEntry], summary: &HistorySummary)
         return out;
     }
 
+    let worktree_bytes = entries
+        .iter()
+        .filter(|entry| entry.mode.starts_with("worktree-"))
+        .filter_map(|entry| entry.logical_bytes)
+        .fold(0u64, u64::saturating_add);
+    if worktree_bytes > 0 {
+        out.push_str(&format!(
+            "\nWorktrees (separate logical size, free space unknown): {}",
+            format_bytes(worktree_bytes)
+        ));
+    }
+
     let mut table = Table::new();
     table
         .load_preset(UTF8_FULL)
@@ -160,9 +153,21 @@ pub fn render_history_report(entries: &[HistoryEntry], summary: &HistorySummary)
     for entry in entries.iter().rev().take(10) {
         table.add_row(vec![
             Cell::new(format_unix_utc(entry.timestamp_unix)),
-            Cell::new(&entry.mode),
+            Cell::new(if entry.mode.starts_with("worktree-") {
+                format!(
+                    "{} • {}\n{:?}",
+                    entry.mode,
+                    entry.status.as_deref().unwrap_or("unknown"),
+                    entry.environment.as_deref().unwrap_or_default()
+                )
+            } else {
+                entry.mode.clone()
+            }),
             Cell::new(entry.items_cleaned).set_alignment(CellAlignment::Right),
-            Cell::new(format_bytes(entry.reclaimed_bytes)).set_alignment(CellAlignment::Right),
+            Cell::new(format_bytes(
+                entry.logical_bytes.unwrap_or(entry.reclaimed_bytes),
+            ))
+            .set_alignment(CellAlignment::Right),
         ]);
     }
 
@@ -361,6 +366,25 @@ mod tests {
     fn format_unix_utc_formats_known_timestamps() {
         assert_eq!(format_unix_utc(0), "1970-01-01 00:00 UTC");
         assert_eq!(format_unix_utc(1_700_000_000), "2023-11-14 22:13 UTC");
+    }
+
+    #[test]
+    fn worktree_history_keeps_logical_progress_separate_from_host_savings() {
+        let entries = [HistoryEntry {
+            timestamp_unix: 1,
+            mode: "worktree-builds".into(),
+            reclaimed_bytes: 0,
+            items_cleaned: 1,
+            environment: Some("/tmp/checkout".into()),
+            status: Some("moved".into()),
+            logical_bytes: Some(4096),
+            run_complete: Some(true),
+        }];
+        let summary = dust::summarize_history(&entries, 2);
+        assert_eq!((summary.total_bytes, summary.last_30_days_bytes), (0, 0));
+        let report = render_history_report(&entries, &summary);
+        assert!(report.contains("free space unknown): 4 KiB"));
+        assert!(report.contains("worktree-builds • moved"));
     }
 
     #[test]
