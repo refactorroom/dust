@@ -25,3 +25,5 @@ rustc-ice-*.txt
 #.idea/
 .worktrees/
 .superpowers/
+docs/superpowers
+docs/requirements

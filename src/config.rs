@@ -1,10 +1,12 @@
 //! TOML configuration schema, loader, and path expansion for Dust.
 
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::platform::path_starts_with_os;
 
 /// Errors returned when reading or parsing a Dust configuration file.
 #[derive(Debug, thiserror::Error)]
@@ -26,6 +28,15 @@ pub enum ConfigError {
         /// Underlying TOML deserialization error.
         #[source]
         source: Box<toml::de::Error>,
+    },
+    /// Serializing configuration to TOML failed.
+    #[error("failed to serialize config file `{path}`: {source}")]
+    Serialize {
+        /// Destination path for the serialized configuration.
+        path: PathBuf,
+        /// Underlying TOML serialization error.
+        #[source]
+        source: Box<toml::ser::Error>,
     },
 }
 
@@ -61,6 +72,9 @@ pub struct DustConfig {
     pub project_roots: Vec<PathBuf>,
     /// Paths pinned from scanning or deletion.
     pub exclude: Vec<PathBuf>,
+    /// Persisted project and directory pins protected from cleanup.
+    #[serde(default)]
+    pub pins: Vec<PathBuf>,
     /// Additional user-configured cache directories.
     pub custom_caches: Vec<CustomCacheConfig>,
 }
@@ -68,7 +82,10 @@ pub struct DustConfig {
 /// Returns the OS-native default path for `config.toml`, if a config directory is known.
 #[must_use]
 pub fn default_config_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|dir| dir.join("dust").join("config.toml"))
+    std::env::var_os("DUST_CONFIG_PATH")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::config_dir().map(|dir| dir.join("dust").join("config.toml")))
 }
 
 /// Expands a leading `~`, `~/`, or `~\` in `path` against `home`.
@@ -137,10 +154,92 @@ fn parse_config_str(
     for excluded in &mut config.exclude {
         *excluded = expand_tilde(excluded, home);
     }
+    for pinned in &mut config.pins {
+        *pinned = expand_tilde(pinned, home);
+    }
     for custom in &mut config.custom_caches {
         custom.path = expand_tilde(&custom.path, home);
     }
     Ok(config)
+}
+
+/// Atomically writes `config` as TOML to `path` via a temporary file in the same directory.
+///
+/// # Errors
+/// Returns [`ConfigError::Serialize`] if `config` cannot be represented as TOML (for example,
+/// non-UTF-8 paths), or [`ConfigError::Io`] if creating, writing, or renaming the file fails.
+pub fn save_config_to(path: &Path, config: &DustConfig) -> Result<(), ConfigError> {
+    let serialized = toml::to_string_pretty(config).map_err(|source| ConfigError::Serialize {
+        path: path.to_path_buf(),
+        source: Box::new(source),
+    })?;
+    let parent = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|source| ConfigError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|source| ConfigError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    tmp.write_all(serialized.as_bytes())
+        .and_then(|()| tmp.flush())
+        .map_err(|source| ConfigError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    tmp.persist(path).map_err(|err| ConfigError::Io {
+        path: path.to_path_buf(),
+        source: err.error,
+    })?;
+    Ok(())
+}
+
+fn paths_equal_os(a: &Path, b: &Path) -> bool {
+    path_starts_with_os(a, b) && path_starts_with_os(b, a)
+}
+
+fn same_path_or_canonical(a: &Path, b: &Path) -> bool {
+    if paths_equal_os(a, b) {
+        return true;
+    }
+    let a_canon = a.canonicalize().ok();
+    let b_canon = b.canonicalize().ok();
+    match (a_canon.as_deref(), b_canon.as_deref()) {
+        (Some(ac), Some(bc)) => paths_equal_os(ac, bc),
+        (Some(ac), None) => paths_equal_os(ac, b),
+        (None, Some(bc)) => paths_equal_os(a, bc),
+        (None, None) => false,
+    }
+}
+
+/// Adds `path` to `config.pins` if no matching raw or canonical entry is already present.
+///
+/// Returns `true` if `path` was added, or `false` if it was already pinned.
+pub fn pin_path(config: &mut DustConfig, path: PathBuf) -> bool {
+    if config
+        .pins
+        .iter()
+        .any(|existing| same_path_or_canonical(existing, &path))
+    {
+        return false;
+    }
+    config.pins.push(path);
+    true
+}
+
+/// Removes any raw or canonical match for `path` from `config.pins`.
+///
+/// Returns `true` if at least one entry was removed.
+pub fn unpin_path(config: &mut DustConfig, path: &Path) -> bool {
+    let before = config.pins.len();
+    config
+        .pins
+        .retain(|existing| !same_path_or_canonical(existing, path));
+    config.pins.len() != before
 }
 
 /// Returns the starter `config.toml` template written by `--init-config`.
@@ -155,6 +254,11 @@ pub fn default_config_template() -> &'static str {
 # Paths pinned against scanning or deletion. Any target matching or nested
 # under an excluded path is skipped.
 # exclude = ["~/Workspaces/critical-repo"]
+
+# Persisted project and directory pins protected from cleanup. Any target
+# matching or nested under a pinned path is skipped during scanning and
+# rechecked before execution.
+# pins = ["~/Workspaces/critical-repo"]
 
 [defaults]
 # Legacy setting. Cleanup now defaults to Trash even when false.
@@ -341,5 +445,32 @@ mod tests {
         if let Some(path) = default_config_path() {
             assert!(path.ends_with(Path::new("dust").join("config.toml")));
         }
+    }
+
+    #[test]
+    fn save_config_to_persists_pins_and_excludes_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config_path = tmp.path().join("nested").join("config.toml");
+        let project_a = tmp.path().join("project-a");
+        let project_b = tmp.path().join("project-b");
+        std::fs::create_dir_all(&project_a).unwrap();
+        std::fs::create_dir_all(&project_b).unwrap();
+
+        let mut cfg = DustConfig {
+            exclude: vec![project_b.clone()],
+            ..DustConfig::default()
+        };
+        assert!(pin_path(&mut cfg, project_a.clone()));
+        assert!(!pin_path(&mut cfg, project_a.clone()));
+        assert_eq!(cfg.pins, vec![project_a.clone()]);
+
+        save_config_to(&config_path, &cfg).unwrap();
+        let loaded = load_config_from(&config_path).unwrap();
+        assert_eq!(loaded, cfg);
+
+        let canonical_a = project_a.canonicalize().unwrap();
+        assert!(unpin_path(&mut cfg, &canonical_a));
+        assert!(!unpin_path(&mut cfg, &project_a));
+        assert!(cfg.pins.is_empty());
     }
 }

@@ -25,6 +25,14 @@ pub struct Cli {
     #[arg(long, hide = true)]
     pub desktop: bool,
 
+    /// Private project explorer protocol for the bundled macOS app.
+    #[arg(
+        long,
+        hide = true,
+        conflicts_with_all = ["desktop", "tui", "json", "history", "print_schedule", "init_config"]
+    )]
+    pub desktop_projects: bool,
+
     #[arg(long, hide = true, requires = "desktop")]
     pub cache: Vec<String>,
 
@@ -35,7 +43,7 @@ pub struct Cli {
     #[arg(long)]
     pub all: bool,
 
-    /// Review Go caches. Only verified build buckets are eligible by default.
+    /// Review Go caches. Permanent cleanup runs `go clean -cache` and keeps modules.
     #[arg(long)]
     pub go: bool,
 
@@ -103,7 +111,7 @@ pub struct Cli {
     pub json: bool,
 
     /// Load configuration from an explicit TOML file instead of the default config path
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", global = true)]
     pub config: Option<PathBuf>,
 
     /// Write a starter config.toml template and exit (refuses to overwrite existing files)
@@ -327,8 +335,18 @@ pub(crate) fn run_cli(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
     } else {
         &[]
     };
-    let plan = Plan::scan_with_config(cli.caches(), custom_caches, &project_configs)
-        .with_exclusions(&config.exclude);
+    let plan = Plan::scan_for_mode(
+        cli.caches(),
+        custom_caches,
+        &project_configs,
+        if cli.permanent {
+            DeleteMode::Permanent
+        } else {
+            mode
+        },
+    )
+    .with_exclusions(&config.exclude)
+    .with_exclusions(&config.pins);
     if let Some(spinner) = spinner {
         for result in &plan.skipped {
             if let CleanStatus::Skipped(reason) = &result.status {
@@ -470,7 +488,7 @@ pub(crate) fn run_history(json: bool) -> anyhow::Result<()> {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     // Combined reviews log individual attempts, unlike the native run log.
-    entries.retain(|entry| entry.environment.is_none());
+    entries.retain(|entry| entry.environment.is_none() || entry.mode.starts_with("worktree-"));
     let summary = dust::summarize_history(&entries, now_unix);
 
     if json {
@@ -593,6 +611,7 @@ mod tests {
             },
             project_roots: Vec::new(),
             exclude: vec![PathBuf::from("/tmp/pinned")],
+            pins: Vec::new(),
             custom_caches: Vec::new(),
         };
 
@@ -628,6 +647,7 @@ mod tests {
             },
             project_roots: vec![root_a.clone(), missing, root_a.clone(), root_b.clone()],
             exclude: vec![root_a.join("keep")],
+            pins: Vec::new(),
             custom_caches: Vec::new(),
         };
 

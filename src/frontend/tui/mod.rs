@@ -548,20 +548,28 @@ pub(super) fn run_tui(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
     );
     let project_configs = cli.projects_configs(config, !cli.has_any_cleaner_flag());
     let default_scope = !cli.has_any_cleaner_flag() && cli.projects.is_none();
-    let plan = Plan::scan_with_config(
-        if default_scope {
-            Caches::ALL
-        } else {
-            cli.caches()
-        },
+    let caches = if default_scope {
+        Caches::ALL
+    } else {
+        cli.caches()
+    };
+    let mode = cli.effective_delete_mode(config);
+    let plan = Plan::scan_for_mode(
+        caches,
         if default_scope || cli.all {
             &config.custom_caches
         } else {
             &[]
         },
         &project_configs,
+        if cli.permanent {
+            DeleteMode::Permanent
+        } else {
+            mode
+        },
     )
-    .with_exclusions(&config.exclude);
+    .with_exclusions(&config.exclude)
+    .with_exclusions(&config.pins);
     for r in &plan.skipped {
         crate::ui::print_skip(&r.target, &format!("{:?}", r.status))
     }
@@ -570,7 +578,7 @@ pub(super) fn run_tui(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
     spinner.finish_and_clear();
 
     let mut guard = TerminalGuard::new()?;
-    let mut app = TuiApp::new(items, cli.effective_delete_mode(config));
+    let mut app = TuiApp::new(items, mode);
     app.disk_free_bytes = project_configs
         .first()
         .filter(|cfg| cfg.root.exists())
@@ -594,7 +602,33 @@ pub(super) fn run_tui(cli: &Cli, config: &DustConfig) -> anyhow::Result<()> {
                 if key.kind != KeyEventKind::Press {
                     continue;
                 }
-                match app.handle_key_event(key.code, key.modifiers) {
+                let previous = app.mode;
+                let action = app.handle_key_event(key.code, key.modifiers);
+                if caches.go
+                    && (previous == DeleteMode::Permanent) != (app.mode == DeleteMode::Permanent)
+                {
+                    // A bucket selection never implies consent to purge the entire cache.
+                    let go = Plan::scan_for_mode(
+                        Caches {
+                            go: true,
+                            ..Caches::default()
+                        },
+                        &[],
+                        &[],
+                        app.mode,
+                    )
+                    .with_exclusions(&config.exclude)
+                    .with_exclusions(&config.pins);
+                    app.items
+                        .retain(|item| item.target.category() != CleanCategory::Go);
+                    app.items
+                        .extend(go.targets.into_iter().map(|target| TuiItem {
+                            target: Arc::new(target),
+                            selected: false,
+                        }));
+                    app.clamp_cursor();
+                }
+                match action {
                     TuiAction::Quit => break,
                     TuiAction::Reveal(path) => {
                         let _ = dust::reveal_in_file_manager(&path);

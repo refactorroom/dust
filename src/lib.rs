@@ -17,39 +17,49 @@ mod history;
 mod measure;
 mod policy;
 mod recycle;
+pub mod trash_review;
 pub use recycle::{restore, restore_destination};
 mod execution;
 mod review;
-pub use policy::Recovery;
+pub use policy::{is_pinned_or_excluded, Recovery};
 pub use review::{CleanupPlan, ConfirmedPlan, Preview};
 mod platform;
 mod query;
 mod schedule;
 pub use config::{
-    default_config_path, default_config_template, expand_tilde, load_config_from, ConfigError,
-    CustomCacheConfig, DefaultsConfig, DustConfig,
+    default_config_path, default_config_template, expand_tilde, load_config_from, pin_path,
+    save_config_to, unpin_path, ConfigError, CustomCacheConfig, DefaultsConfig, DustConfig,
 };
 pub use history::{
-    append_history, build_history_entry, default_history_path, read_history,
+    append_history, build_history_entry, default_history_path, format_unix_utc, read_history,
     record_cleanup_history, summarize_history, HistoryEntry, HistorySummary,
 };
 pub use measure::{ScanReport, ScanRow, Scope};
-pub use platform::reveal_in_file_manager;
+pub use platform::{can_reveal_in_file_manager, reveal_in_file_manager};
 pub use schedule::{
     render_current_os_schedule, render_linux_systemd, render_macos_launchd,
     render_windows_task_scheduler, ScheduleCadence,
 };
 mod providers;
 pub use providers::{ScanRequest, PROVIDERS};
+mod projects;
+pub use projects::{
+    explore_projects, filter_and_sort_projects, plan_from_project_artifacts, ArtifactEntry,
+    ProjectEntry, ProjectExplorerReport, ProjectScanOptions, ProjectSort, ProjectStack,
+    WorkspaceOwnership,
+};
 mod scanner;
 mod utils;
+pub use utils::Activity;
 mod walk;
+mod worktree_artifacts;
+pub mod worktrees;
 #[cfg(target_os = "linux")]
 mod wsl_scope;
 
 pub use cleaners::{CleanCategory, CleanResult, CleanStatus};
 use cleaners::{Cleaner, CustomCacheCleaner};
-pub use scanner::ScanConfig;
+pub use scanner::{ArtifactKind, ScanConfig};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -165,8 +175,19 @@ impl Plan {
         custom_caches: &[CustomCacheConfig],
         projects: &[ScanConfig],
     ) -> Self {
+        Self::scan_for_mode(caches, custom_caches, projects, DeleteMode::Trash)
+    }
+
+    /// Permanent Go cleanup reviews the whole build cache as one command.
+    #[must_use]
+    pub fn scan_for_mode(
+        caches: Caches,
+        custom_caches: &[CustomCacheConfig],
+        projects: &[ScanConfig],
+        mode: DeleteMode,
+    ) -> Self {
         let mut plan = Self::default();
-        policy::globals(&mut plan, caches);
+        policy::globals(&mut plan, caches, mode);
         if !custom_caches.is_empty() {
             if let Some(home) = dirs::home_dir() {
                 for custom in custom_caches {
@@ -341,6 +362,23 @@ pub fn desktop_caches(
     }
     Ok(results)
 }
+
+/// Independent WSL measurements. Trash and cache sizes are logical bytes.
+#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WslUsage {
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub root_used_bytes: Option<u64>,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub trash_bytes: Option<u64>,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub cache_bytes: Option<u64>,
+    pub warnings: Vec<String>,
+    pub trash: Vec<(String, u64)>,
+}
+
+#[cfg(target_os = "linux")]
+pub use wsl_scope::wsl_usage;
 
 #[cfg(test)]
 mod tests {

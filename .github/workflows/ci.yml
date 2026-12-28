@@ -42,10 +42,31 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           cargo test --locked --no-default-features --test architecture --test structure
-          cargo test --locked
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            bash .github/scripts/test-linux.sh
+          else
+            cargo test --locked
+          fi
 
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Install Linux desktop GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libwayland-dev
+
+      - name: Check & build desktop GUI (Linux & Windows)
+        if: runner.os == 'Linux' || runner.os == 'Windows'
+        run: |
+          cargo fmt --manifest-path desktop/Cargo.toml --all -- --check
+          cargo clippy --manifest-path desktop/Cargo.toml --locked --all-targets -- -D warnings
+          cargo build --manifest-path desktop/Cargo.toml --locked
+
+      - name: Test desktop GUI (Linux)
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/test-linux.sh --manifest-path desktop/Cargo.toml
 
       - name: Build and verify macOS installer
         if: runner.os == 'macOS'

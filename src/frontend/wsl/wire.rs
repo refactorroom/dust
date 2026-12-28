@@ -38,6 +38,11 @@ pub(super) struct Selection {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
+    Storage {
+        protocol: u32,
+        version: String,
+        seq: u64,
+    },
     Execute {
         protocol: u32,
         version: String,
@@ -66,7 +71,12 @@ pub(super) enum Request {
 impl Request {
     pub(super) fn header(&self) -> (u32, &str, u64) {
         match self {
-            Self::Scan {
+            Self::Storage {
+                protocol,
+                version,
+                seq,
+            }
+            | Self::Scan {
                 protocol,
                 version,
                 seq,
@@ -149,6 +159,14 @@ pub(super) enum ErrorCode {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Reply {
+    Storage {
+        protocol: u32,
+        version: String,
+        seq: u64,
+        uid: u32,
+        username: String,
+        usage: dust::WslUsage,
+    },
     Outcome {
         protocol: u32,
         version: String,
@@ -187,7 +205,13 @@ pub(super) enum Reply {
 pub(super) fn decode(line: &[u8], seq: u64) -> Result<Reply> {
     let mut reply: Reply = parse(line)?;
     let (protocol, version, actual_seq) = match &reply {
-        Reply::Scan {
+        Reply::Storage {
+            protocol,
+            version,
+            seq,
+            ..
+        }
+        | Reply::Scan {
             protocol,
             version,
             seq,
@@ -221,6 +245,47 @@ pub(super) fn decode(line: &[u8], seq: u64) -> Result<Reply> {
         "Mismatched WSL helper reply sequence"
     );
     match &mut reply {
+        Reply::Storage {
+            uid,
+            username,
+            usage,
+            ..
+        } => {
+            ensure!(
+                seq == 1 && *uid != 0 && !username.trim().is_empty() && username.len() <= 256,
+                "Invalid WSL storage identity or sequence"
+            );
+            ensure!(
+                usage.trash.len() <= 10
+                    && usage.warnings.len() <= 16
+                    && usage
+                        .warnings
+                        .iter()
+                        .all(|w| !w.trim().is_empty() && w.len() <= 256),
+                "Invalid WSL storage details"
+            );
+            ensure!(
+                !usage.warnings.is_empty()
+                    || [usage.root_used_bytes, usage.trash_bytes, usage.cache_bytes]
+                        .iter()
+                        .all(Option::is_some),
+                "Missing WSL storage warning"
+            );
+            let mut names = HashSet::new();
+            let mut remaining = usage.trash_bytes.unwrap_or_default();
+            for (name, n) in &usage.trash {
+                ensure!(
+                    usage.trash_bytes.is_some()
+                        && !name.is_empty()
+                        && name.len() <= 1024
+                        && !name.contains('/')
+                        && names.insert(name)
+                        && *n <= remaining,
+                    "Invalid WSL Trash breakdown"
+                );
+                remaining -= *n;
+            }
+        }
         Reply::Outcome {
             id,
             status,
@@ -356,6 +421,33 @@ pub(super) fn display_text(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reclaim_guest_wire() {
+        let valid = serde_json::json!({"kind":"storage","protocol":1,"version":VERSION,"seq":1,"uid":1000,"username":"user",
+            "usage":{"root_used_bytes":4096,"trash_bytes":null,"cache_bytes":0,"warnings":["trash_incomplete"],"trash":[]}});
+        let check = |v: &serde_json::Value| decode(v.to_string().as_bytes(), 1);
+        assert!(check(&valid).is_ok());
+        for (key, bad) in [
+            ("uid", 0.into()),
+            ("version", "old".into()),
+            ("seq", 2.into()),
+            ("username", "".into()),
+        ] {
+            let mut value = valid.clone();
+            value[key] = bad;
+            assert!(check(&value).is_err());
+        }
+        let mut value = valid.clone();
+        value["usage"]["trash"] = serde_json::json!([["bad", 1]]);
+        assert!(check(&value).is_err());
+        let mut value = valid;
+        value["usage"]
+            .as_object_mut()
+            .unwrap()
+            .remove("trash_bytes");
+        assert!(check(&value).is_err());
+    }
 
     #[test]
     fn wsl_wire_rejects() {

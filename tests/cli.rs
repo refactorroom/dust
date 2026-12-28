@@ -13,6 +13,18 @@ fn create_home_tempdir() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
+fn isolated_home_command(home: &std::path::Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_dust"));
+    cmd.env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CACHE_HOME", home.join(".cache"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("LOCALAPPDATA", home.join("AppData").join("Local"))
+        .env("DUST_HISTORY_FILE", home.join("history.jsonl"));
+    cmd
+}
+
 #[test]
 fn cli_projects_dry_run_prints_table_and_preserves_artifacts() {
     let tmp = create_home_tempdir();
@@ -837,4 +849,541 @@ fn desktop_go_fallback_is_read_only() {
         8
     );
     assert!(go.iter().all(|r| r["eligible"] == false));
+}
+
+#[test]
+fn projects_subcommands_scan_list_pin_and_clean_respect_policy() {
+    let tmp = create_home_tempdir();
+    let cfg = tmp.path().join("config.toml");
+    let root1 = tmp.path().join("ws1");
+    let nested = root1.join("nested");
+    let root2 = tmp.path().join("ws2");
+
+    let proj_a = root1.join("alpha");
+    std::fs::create_dir_all(proj_a.join("target/debug")).unwrap();
+    std::fs::write(proj_a.join("Cargo.toml"), "[package]\nname = \"alpha\"\n").unwrap();
+    std::fs::write(proj_a.join("target/debug/a.rlib"), vec![0u8; 4096]).unwrap();
+
+    let proj_b = nested.join("beta");
+    std::fs::create_dir_all(proj_b.join("target/debug")).unwrap();
+    std::fs::write(proj_b.join("Cargo.toml"), "[package]\nname = \"beta\"\n").unwrap();
+    std::fs::write(proj_b.join("target/debug/b.rlib"), vec![0u8; 8192]).unwrap();
+
+    let proj_c = root2.join("gamma");
+    std::fs::create_dir_all(proj_c.join("node_modules/pkg")).unwrap();
+    std::fs::write(proj_c.join("package.json"), "{}").unwrap();
+    std::fs::write(proj_c.join("node_modules/pkg/index.js"), vec![0u8; 2048]).unwrap();
+
+    // Windows known-folder lookup needs an existing Local AppData directory
+    // and a normal drive path for the simulated user profile.
+    #[cfg(windows)]
+    let home = {
+        std::fs::create_dir_all(tmp.path().join("AppData").join("Local")).unwrap();
+        tmp.path().to_owned()
+    };
+    #[cfg(not(windows))]
+    let home = tmp.path().canonicalize().unwrap();
+    let run = |args: &[&str]| isolated_home_command(&home).args(args).output().unwrap();
+
+    // 1. Scan multiple roots including a nested root -> deduplicates nested root.
+    let scan_out = run(&[
+        "projects",
+        "scan",
+        root1.to_str().unwrap(),
+        nested.to_str().unwrap(),
+        root2.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        scan_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&scan_out.stderr)
+    );
+    let scan_json: serde_json::Value = serde_json::from_slice(&scan_out.stdout).unwrap();
+    assert_eq!(scan_json["roots"].as_array().unwrap().len(), 2);
+    assert_eq!(scan_json["projects"].as_array().unwrap().len(), 3);
+
+    // 2. Pin proj_b -> persists pin to config.
+    let pin_out = run(&[
+        "projects",
+        "pin",
+        proj_b.to_str().unwrap(),
+        "--config",
+        cfg.to_str().unwrap(),
+    ]);
+    assert!(
+        pin_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&pin_out.stderr)
+    );
+    assert!(cfg.exists());
+
+    // 3. List with --search, --stack, --sort, --json -> shows pinned: true for proj_b.
+    let list_out = run(&[
+        "projects",
+        "list",
+        root1.to_str().unwrap(),
+        root2.to_str().unwrap(),
+        "--search",
+        "beta",
+        "--stack",
+        "rust",
+        "--sort",
+        "size",
+        "--config",
+        cfg.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        list_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let list_json: serde_json::Value = serde_json::from_slice(&list_out.stdout).unwrap();
+    let listed = list_json["projects"].as_array().unwrap();
+    // "beta" matches 'e', "alpha" does not; "gamma" is node, filtered out by --stack rust.
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["name"], "beta");
+    assert_eq!(listed[0]["pinned"], true);
+
+    // 4. Dry-run clean -> preview only, nothing deleted.
+    let dry_out = run(&[
+        "projects",
+        "clean",
+        root1.to_str().unwrap(),
+        "--config",
+        cfg.to_str().unwrap(),
+        "-n",
+    ]);
+    assert!(
+        dry_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&dry_out.stderr)
+    );
+    let dry_stdout = String::from_utf8_lossy(&dry_out.stdout);
+    assert!(dry_stdout.contains("Dry-Run"), "stdout:\n{dry_stdout}");
+    assert!(proj_a.join("target/debug/a.rlib").exists());
+    assert!(proj_b.join("target/debug/b.rlib").exists());
+
+    // 4b. Noninteractive clean without --yes fails cleanly without deleting.
+    let no_yes_out = run(&[
+        "projects",
+        "clean",
+        root1.to_str().unwrap(),
+        "--config",
+        cfg.to_str().unwrap(),
+        "--trash",
+    ]);
+    assert!(!no_yes_out.status.success());
+    assert!(String::from_utf8_lossy(&no_yes_out.stderr).contains("Noninteractive"));
+    assert!(proj_a.join("target/debug/a.rlib").exists());
+
+    // 5. Only Freedesktop Trash is redirected by the isolated XDG_DATA_HOME.
+    // FileManager and the Windows shell use the signed-in account even with a
+    // temporary HOME. On those hosts clean only the disposable fixture directly.
+    #[cfg(target_os = "linux")]
+    let mode = "--trash";
+    #[cfg(not(target_os = "linux"))]
+    let mode = "--permanent";
+    let clean_out = run(&[
+        "projects",
+        "clean",
+        root1.to_str().unwrap(),
+        "--config",
+        cfg.to_str().unwrap(),
+        mode,
+        "--yes",
+    ]);
+    assert!(
+        clean_out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&clean_out.stdout),
+        String::from_utf8_lossy(&clean_out.stderr)
+    );
+    assert!(!proj_a.join("target").exists());
+    assert!(proj_b.join("target/debug/b.rlib").exists());
+    #[cfg(target_os = "linux")]
+    {
+        let files = home.join(".local/share/Trash/files");
+        let moved = std::fs::read_dir(files)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(
+            std::fs::read(moved[0].path().join("debug/a.rlib")).unwrap(),
+            vec![0; 4096]
+        );
+    }
+
+    // 6. Unpin proj_b, then test relative pin/unpin across working directories.
+    let unpin_out = run(&[
+        "projects",
+        "unpin",
+        proj_b.to_str().unwrap(),
+        "--config",
+        cfg.to_str().unwrap(),
+    ]);
+    assert!(
+        unpin_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&unpin_out.stderr)
+    );
+
+    let rel_pin_out = isolated_home_command(&home)
+        .current_dir(&proj_b)
+        .args(["projects", "pin", ".", "--config", cfg.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        rel_pin_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&rel_pin_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&rel_pin_out.stdout).contains("Pinned"));
+
+    let check_rel_pin = isolated_home_command(&home)
+        .current_dir(&root2)
+        .args([
+            "projects",
+            "list",
+            root1.to_str().unwrap(),
+            "--search",
+            "beta",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(check_rel_pin.status.success());
+    let check_rel_json: serde_json::Value = serde_json::from_slice(&check_rel_pin.stdout).unwrap();
+    assert_eq!(check_rel_json["projects"][0]["pinned"], true);
+
+    let rel_unpin_out = isolated_home_command(&home)
+        .current_dir(&proj_b)
+        .args(["projects", "unpin", ".", "--config", cfg.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        rel_unpin_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&rel_unpin_out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&rel_unpin_out.stdout).contains("Unpinned"));
+
+    // Verify proj_b is no longer pinned when scanned from an unrelated cwd.
+    let post_unpin_list = isolated_home_command(&home)
+        .current_dir(&root2)
+        .args([
+            "projects",
+            "list",
+            root1.to_str().unwrap(),
+            "--search",
+            "beta",
+            "--config",
+            cfg.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(post_unpin_list.status.success());
+    let post_unpin_json: serde_json::Value =
+        serde_json::from_slice(&post_unpin_list.stdout).unwrap();
+    assert_eq!(post_unpin_json["projects"][0]["pinned"], false);
+
+    // 7. Legacy `dust --projects <root> --older-than 30 -n` still works identically.
+    let legacy_out = run(&[
+        "--projects",
+        root2.to_str().unwrap(),
+        "--older-than",
+        "30",
+        "-n",
+    ]);
+    assert!(
+        legacy_out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&legacy_out.stderr)
+    );
+    assert!(proj_c.join("node_modules/pkg/index.js").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn desktop_projects_session_scans_pins_and_rechecks_the_reviewed_target() {
+    use std::io::{BufRead, BufReader};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let workspace = tmp.path().join("workspace");
+    let proj_a = workspace.join("alpha");
+    let proj_b = workspace.join("beta");
+    std::fs::create_dir_all(proj_a.join("target/debug")).unwrap();
+    std::fs::write(proj_a.join("Cargo.toml"), "[package]\nname = \"alpha\"\n").unwrap();
+    std::fs::write(proj_a.join("target/debug/a.rlib"), "abcdef").unwrap();
+    std::fs::create_dir_all(proj_b.join("target/debug")).unwrap();
+    std::fs::write(proj_b.join("Cargo.toml"), "[package]\nname = \"beta\"\n").unwrap();
+    std::fs::write(proj_b.join("target/debug/b.rlib"), "123456").unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    let home = std::fs::canonicalize(&home).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("DUST_HISTORY_FILE", home.join("history.jsonl"))
+        .env("PATH", "")
+        .args(["--desktop-projects"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut read = || {
+        let mut s = String::new();
+        reader.read_line(&mut s).unwrap();
+        serde_json::from_str::<serde_json::Value>(&s)
+            .unwrap_or_else(|e| panic!("invalid json `{s}`: {e}"))
+    };
+    let input = child.stdin.as_mut().unwrap();
+
+    // 1. Scan workspace
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({
+            "scan": {
+                "roots": [workspace],
+                "aggressive": false,
+                "older_than_days": null
+            }
+        })
+    )
+    .unwrap();
+    let scan_resp = read();
+    assert_eq!(scan_resp["version"], 2);
+    assert_eq!(scan_resp["cancelled"], false);
+    let projects = scan_resp["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 2);
+
+    // 2. Pin beta and rescan -> pinned: true
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({
+            "pin": proj_b,
+            "pinned": true
+        })
+    )
+    .unwrap();
+    let pin_resp = read();
+    assert_eq!(pin_resp["ok"], true);
+
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({
+            "scan": {
+                "roots": [workspace],
+                "aggressive": false,
+                "older_than_days": null
+            }
+        })
+    )
+    .unwrap();
+    let rescan_resp = read();
+    let rescanned = rescan_resp["projects"].as_array().unwrap();
+    let beta = rescanned
+        .iter()
+        .find(|p| p["name"] == "beta")
+        .expect("beta in rescan");
+    assert_eq!(beta["pinned"], true);
+    let alpha = rescanned
+        .iter()
+        .find(|p| p["name"] == "alpha")
+        .expect("alpha in rescan");
+    assert_eq!(alpha["pinned"], false);
+
+    // 3. Exercise the real confirmation token without letting FileManager move
+    // anything. Relocate the reviewed fixture before submitting the token.
+    let alpha_artifact_id = alpha["artifacts"][0]["id"].as_str().unwrap().to_string();
+    writeln!(
+        input,
+        "{}",
+        serde_json::json!({
+            "preview": {
+                "ids": [alpha_artifact_id],
+                "mode": "trash"
+            }
+        })
+    )
+    .unwrap();
+    let preview_resp = read();
+    assert_eq!(preview_resp["mode"], "trash");
+    assert_eq!(preview_resp["count"], 1);
+    assert_eq!(preview_resp["bytes"], 6);
+    let token = preview_resp["token"].as_str().unwrap().to_string();
+    assert!(!token.is_empty());
+
+    let saved = tmp.path().join("saved-target");
+    std::fs::rename(proj_a.join("target"), &saved).unwrap();
+    writeln!(input, "{}", serde_json::json!({"confirm": token})).unwrap();
+    let confirm_resp = read();
+    let results = confirm_resp["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert!(
+        results[0]["status"].get("Skipped").is_some(),
+        "expected a missing target to be skipped, got {:?}",
+        results[0]["status"]
+    );
+    assert!(!proj_a.join("target").exists());
+    assert_eq!(
+        std::fs::read(saved.join("debug/a.rlib")).unwrap(),
+        b"abcdef"
+    );
+    assert!(proj_b.join("target/debug/b.rlib").exists());
+    assert!(!home.join("Library/Application Support/dust/moves").exists());
+
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+
+    // 4. Assert legacy `dust --desktop --permanent --yes` still returns version: 1 global rows only.
+    let cache = home.join(".cargo/registry/cache/index");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("example.crate"), "123456").unwrap();
+
+    let mut legacy = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("DUST_HISTORY_FILE", home.join("history.jsonl"))
+        .env("PATH", "")
+        .args(["--desktop", "--permanent", "--yes"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut legacy_reader = BufReader::new(legacy.stdout.take().unwrap());
+    let mut line = String::new();
+    legacy_reader.read_line(&mut line).unwrap();
+    let legacy_resp: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(legacy_resp["version"], 1);
+    let legacy_rows = legacy_resp["rows"].as_array().unwrap();
+    assert_eq!(legacy_rows.len(), 1);
+    assert_eq!(legacy_rows[0]["name"], "Rust Cargo Cache / index");
+    drop(legacy.stdin.take());
+    assert!(legacy.wait().unwrap().success());
+
+    // 5. Reject previewing a pinned/ineligible artifact without issuing a 0-item token.
+    let mut reject_child = Command::new(env!("CARGO_BIN_EXE_dust"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", home.join(".local/share"))
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("DUST_HISTORY_FILE", home.join("history.jsonl"))
+        .env("PATH", "")
+        .args(["--desktop-projects"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reject_reader = BufReader::new(reject_child.stdout.take().unwrap());
+    let reject_in = reject_child.stdin.as_mut().unwrap();
+    writeln!(
+        reject_in,
+        "{}",
+        serde_json::json!({
+            "scan": {
+                "roots": [workspace],
+                "aggressive": false,
+                "older_than_days": null
+            }
+        })
+    )
+    .unwrap();
+    let mut scan_line = String::new();
+    reject_reader.read_line(&mut scan_line).unwrap();
+    let scan_val: serde_json::Value = serde_json::from_str(&scan_line).unwrap();
+    let beta_art_id = scan_val["projects"][0]["artifacts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    writeln!(
+        reject_in,
+        "{}",
+        serde_json::json!({
+            "preview": {
+                "ids": [beta_art_id],
+                "mode": "trash"
+            }
+        })
+    )
+    .unwrap();
+    drop(reject_child.stdin.take());
+    let mut preview_line = String::new();
+    reject_reader.read_line(&mut preview_line).unwrap();
+    assert!(
+        preview_line.is_empty(),
+        "blocked artifact preview must not issue a token, got: {preview_line}"
+    );
+    let reject_status = reject_child.wait().unwrap();
+    assert!(!reject_status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn trash_selection_requires_receipts_and_interactive_consent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let config = home.join("config.toml");
+    let cli = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_dust"))
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env("XDG_DATA_HOME", home.join("data"))
+            .env("DUST_CONFIG_PATH", &config)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = cli(&["trash", "list", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let body = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap();
+    assert_eq!(body["items"], serde_json::json!([]));
+    assert!(!home.join("data").exists() && !home.join("Library").exists());
+    for args in [
+        &["trash", "delete"][..],
+        &["trash", "delete", "../other", "--dry-run"],
+        &["trash", "delete", "all", "--yes"],
+        &["trash", "delete", "123-456", "--force"],
+        &["trash", "delete", "123-456", "--json"],
+        &["trash", "delete", "123-456"],
+    ] {
+        assert!(!cli(args).status.success(), "{args:?}");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let project = home.join("demo");
+        std::fs::create_dir_all(project.join("target/debug")).unwrap();
+        std::fs::write(project.join("Cargo.toml"), "[package]").unwrap();
+        std::fs::write(project.join("target/debug/a.rlib"), "output").unwrap();
+        let out = cli(&["--projects", project.to_str().unwrap(), "--trash", "--yes"]);
+        assert!(out.status.success(), "{out:?}");
+        let out = cli(&["trash", "list", "--json"]);
+        let body = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap();
+        let id = body["items"][0]["id"].as_str().unwrap();
+        let dry = cli(&["trash", "delete", id, "--dry-run"]);
+        assert!(dry.status.success(), "{dry:?}");
+        assert!(String::from_utf8_lossy(&dry.stdout).contains("Dry run."));
+        assert!(!cli(&["trash", "delete", id]).status.success());
+        assert!(home
+            .join("data/Trash/files")
+            .join(id)
+            .join("debug/a.rlib")
+            .is_file());
+    }
 }

@@ -2,7 +2,7 @@
 
 # dust
 
-See which developer caches take up the most space on **macOS**, **Linux**, and **Windows**. The CLI and terminal checklist default to Trash. The macOS desktop app permanently deletes only reviewed items. See the [0.4.0 release notes](docs/releases/0.4.0.md).
+See which developer caches take up the most space on **macOS**, **Linux**, and **Windows**. The CLI and terminal checklist default to Trash. The [Worktree Cleaner](#worktree-cleaner) in this source build can move generated files to Trash or remove a reviewed Git checkout while keeping its branch. See the [0.5.2 release notes](docs/releases/0.5.2.md).
 
 ![The dust app scanning sample caches, showing a size breakdown and highlighting individual rows](docs/images/dust.gif)
 
@@ -20,9 +20,9 @@ See which developer caches take up the most space on **macOS**, **Linux**, and *
 
 ### macOS Desktop App
 
-On macOS 14 or later, download the installer from [GitHub Releases](../../releases). Choose `Dust-0.4.0-macOS-arm64.pkg` for Apple Silicon or `Dust-0.4.0-macOS-x86_64.pkg` for Intel.
+On macOS 14 or later, download the installer from [GitHub Releases](../../releases). Choose `Dust-0.5.2-macOS-arm64.pkg` for Apple Silicon or `Dust-0.5.2-macOS-x86_64.pkg` for Intel.
 
-Quit Dust and open the package to see what changed. If Dust is already in `/Applications/Dust.app`, Installation Type shows **Update Dust to 0.4.0**. Otherwise it shows **Install Dust 0.4.0**. Your caches and shell commands stay untouched.
+Quit Dust and open the package to see what changed. If Dust is already in `/Applications/Dust.app`, Installation Type shows **Update Dust to 0.5.2**. Otherwise it shows **Install Dust 0.5.2**. Your caches and shell commands stay untouched.
 
 The app opens with a global scan. Review Cleanup opens a preview for eligible caches. If a cache reports an access issue, **Full Disk Access Help** explains how to open System Settings. Enabling Full Disk Access grants broad access to private files. Reopen Dust or rescan after changing the setting. Actual access, ownership and scope checks still apply. **Permanently Delete** bypasses Trash and cannot be undone. Cancel to keep the files.
 
@@ -56,19 +56,38 @@ Download the archive for your platform from the [GitHub Releases](../../releases
 Build on macOS 14 or later with the Xcode Command Line Tools and a stable [Rust toolchain](https://rustup.rs/).
 
 ```sh
-make build
+make app
 open ./build/Dust.app
 ```
 
-Run `make installer` to create a package for your Mac’s architecture and a matching SHA-256 checksum in `build/`.
+`make build` is an alias for `make app`. Run `make installer` to create a package for your Mac’s architecture and a matching SHA-256 checksum in `build/`.
 
-Open **Review Cleanup** to check eligible paths and sizes. **Permanently Delete** bypasses Trash. Choose Cancel to leave files in place.
+The macOS app includes **Global Caches**, **Projects**, **Worktrees** and **Trash**. Choose a folder to inspect local projects or linked Git checkouts. Project and worktree artifact reviews use Trash. [Review selected Trash items](#permanently-delete-selected-trash-items) when you are ready to reclaim disk space.
+
+In **Global Caches**, open **Review Cleanup** to check eligible paths and sizes. **Permanently Delete** bypasses Trash. Choose Cancel to leave files in place.
 
 Use **Rescan** (`⌘R`) to refresh the list. The bunny hops when the scan finishes. Turn on Reduce Motion in macOS Accessibility settings to skip the animations.
 
-Click a row with a chevron to see individual sizes and Clean buttons. Go separates modules, build and test results, and fuzz data. Cargo, npm, and Xcode DerivedData also have separate cleanup options. The main row’s Clean button still cleans the whole group.
+Click a row with a chevron to see individual sizes and Clean buttons. Go reviews the entire build and test cache as one item. Confirming runs `go clean -cache`, which keeps downloaded modules and fuzz inputs. Active builds can refill the cache immediately. A pin or exclusion inside the cache blocks the whole purge.
 
-For Trash, local project folders, dry runs and scripts, use the terminal tools below. The previews use sample data.
+Use the terminal tools below for dry runs and scripts. The previews use sample data.
+
+### Windows and Linux (Desktop GUI)
+
+Windows and Linux use a lightweight pure-Rust desktop shell (`desktop/`) built with `egui`/`eframe` and `rfd` for the Project Explorer:
+
+```sh
+# Run directly from source (Windows, Linux, or macOS)
+cargo run --manifest-path desktop/Cargo.toml
+
+# Build a release binary with Cargo
+cargo build --manifest-path desktop/Cargo.toml --release
+
+# Or on Linux/macOS only, install into build/dust-desktop:
+make desktop
+```
+
+On Linux, building `desktop/` from source requires GTK 3, xkbcommon, and Wayland development headers (for example, `libgtk-3-dev libxkbcommon-dev libwayland-dev` on Debian/Ubuntu).
 
 ### Rust CLI and TUI on all platforms
 
@@ -115,6 +134,23 @@ After setup, repeat `--distro` to include multiple distributions alongside Windo
 Review starts with all rows clear. Enter a displayed `group.id` to toggle a row, then `preview` to inspect the full selection. Expensive rows require individual selection. Dry runs finish at preview. For a live review, confirm only the intended rows with `MOVE TO TRASH`. Linux Trash stays within the selected distribution. A failed Trash move never falls back to deletion. The separate `permanent` mode requires `DELETE PERMANENTLY` after an irreversible deletion warning.
 
 WSL inspection covers eligible local Go, Cargo, Node and Python caches. Project traversal and unattended cleanup are excluded. Check history for attempted actions and logical bytes. A move to Trash makes no promise of Windows disk savings. If an outcome is uncertain, inspect the files and history before any new review.
+
+### WSL disk storage on Windows
+
+```powershell
+dust wsl storage
+dust wsl storage --distro Ubuntu
+dust wsl storage --distro Ubuntu --json
+dust wsl reclaim --distro Ubuntu --dry-run
+```
+
+Storage shows the distribution state, physical Windows volume, allocated VHDX space and sample time. Free space belongs to the whole volume, even when several distributions share it. Terminal sizes use IEC units such as GiB. Add `--json` to either read-only command for byte counts and `null` for unknown measurements.
+
+**Live reclaim is disabled on every configuration.** A dry run checks only offline readiness. It never starts Linux, installs a helper or grants approval. A running distribution or attached disk blocks offline work. Unknown ownership prevents a reliable preview. Complete storage and an eligible complete preview exit 0. Incomplete observations, blocked previews and live requests exit 1. Invalid syntax exits 2.
+
+With one named distribution in an interactive terminal, storage first shows host data and asks before Linux inspection. Answering yes can start that distribution and requires a compatible helper already installed. Decline to leave guest values unknown. JSON, redirected streams and unnamed inventory stay host-only. Linux root usage, your Trash and developer caches can overlap. Manage Trash separately and use `dust wsl review --distro Ubuntu` to review cache cleanup.
+
+Before manual maintenance, save work and verify a backup. Discard can make deleted data unrecoverable. If you choose to discard free blocks, first verify the intended running distribution and root filesystem in your Linux terminal. Run `sudo fstrim -v /` there yourself. Never enter credentials into Dust. Check Windows allocation and volume free space again and finish if you have enough space. Discarded bytes do not predict Windows savings. A global WSL shutdown can interrupt every distribution and Docker. Dust does not shut down WSL or compact disks. See the [validation and rollback record](docs/releases/windows-wsl-reclaim-checks.md).
 
 ## Read-only inspection
 
@@ -192,7 +228,77 @@ dust --projects ~/Workspaces --older-than 30 -n
 dust --projects ~/Workspaces --older-than 30 --trash
 ```
 
-The age filter uses the latest modification time in each project, skipping `.git` and build or dependency directories. It applies only to project artifacts. Replace old `dust --projects PATH -y` scripts with `dust --projects PATH -n`, then `dust --projects PATH --trash --yes` or `dust --projects PATH --permanent --yes`. Without both terminal input and output a mutation requires an explicit mode and --yes. Protection always applies.
+The age filter uses the latest modification time in each project, skipping `.git` and known generated trees (`node_modules`, `target`, `.next`, `.nuxt`, `dist`, `build`, `__pycache__`, `.venv`, `venv`, `.turbo`, `.parcel-cache`). A project is eligible only when `age >= DAYS * 86,400s`; unknown, future, or unreadable modification times are treated as `Activity::Unknown` and are never eligible under `--older-than`. It applies only to project artifacts. Replace old `dust --projects PATH -y` scripts with `dust --projects PATH -n`, then `dust --projects PATH --trash --yes` or `dust --projects PATH --permanent --yes`. Without both terminal input and output a mutation requires an explicit mode and --yes. Protection always applies.
+
+### Project Explorer (`dust projects`)
+
+Use `dust projects` to inspect, filter, pin, and clean project artifacts across one or more workspace roots:
+
+```sh
+dust projects scan ~/Workspaces
+dust projects scan ~/Workspaces --aggressive --older-than 30 --json
+dust projects list ~/Workspaces --search api --stack rust --sort size
+dust projects clean ~/Workspaces --older-than 30 --dry-run
+dust projects clean ~/Workspaces --older-than 30 --trash --yes
+dust projects pin ~/Workspaces/critical-repo
+dust projects unpin ~/Workspaces/critical-repo
+```
+
+- `scan`: Discovers projects by nearest valid manifest, computes shared workspace ownership evidence, and guards uncertain `dist`/`build` directories when git repository evidence is unavailable.
+- `list`: Filters by `--search` substring and `--stack` (`rust`, `node`, `python`, `mixed`), and sorts by `--sort` (`size`, `oldest`, `newest`, `name`).
+- `clean`: Previews (`-n` / `--dry-run`) or cleans eligible artifacts (`--trash` or `--permanent`, with `--yes` for non-interactive runs), rechecking pinned paths at execution time.
+- `pin` / `unpin`: Persists pinned project or artifact paths in `config.toml` (`pins`) so they are skipped during cleanup.
+
+### Worktree Cleaner
+
+Open **Worktrees** on desktop and choose a folder, or select **Scan Codex Worktrees**. You can also scan explicit locations from the CLI. Include any separate worktree locations you want to inspect. Dust reports linked checkouts outside the selected roots without scanning their files.
+
+```sh
+dust worktrees scan ~/.codex/worktrees
+dust worktrees scan ~/Projects/example/.worktrees --json
+```
+
+Review a single directory using its path relative to a checkout. Replace the example paths with ones from your scan.
+
+```sh
+checkout="$HOME/.codex/worktrees/example/my-repo"
+dust worktrees clean-builds "$checkout" target --dry-run
+dust worktrees clean-builds "$checkout" .scratch/ci/linux-target --dry-run
+dust worktrees clean-builds "$checkout" apps/web/.next --dry-run
+dust worktrees clean-dependencies "$checkout" node_modules --dry-run
+dust worktrees remove "$checkout" --base main --dry-run
+```
+
+Omit `--dry-run` to review interactively. Cancel by pressing Enter. Each action has a separate confirmation. No unattended cleanup or force option is available.
+
+- **Clean Builds** reviews ignored Cargo `target` and `*-target` directories, Next.js `.next` and Nuxt `.nuxt` with recognizable output and a matching manifest.
+- **Clean Dependencies** reviews local npm `node_modules` installations backed by matching lockfiles. Linked stores, unknown installation layouts and detected local edits block cleanup. Lockfiles and dates alone cannot prove that every installed file is unchanged. Python environments are inspection-only.
+- **Remove Worktree** requires at least 30 full days since the latest verified tracked-file or local checkout activity. Select a different local base branch. An unmerged branch needs a separate acknowledgment. Git removes the checkout directly and retains the local branch. **This bypasses Trash.** A missing original parent can prevent restoring earlier Trash moves.
+
+For a custom Cargo directory such as `linux-target`, Dust looks for a Cargo cache marker and matches build fingerprints to the nearest named package in the checkout. A workspace-only manifest, unknown output, an active build lock or a hard link outside the directory blocks the move. Internal hard links count once. Only the selected build directory goes to Trash.
+
+Close active builds, editors and agents first. Dust can detect open files and locks on supported systems, but cannot see every unsaved editor buffer. A detached HEAD, missing activity evidence, changed files, untracked or ignored data (including generated files) or an uncertain registration blocks removal. Review artifacts separately, then rescan. Dust never discards ignored files as part of a removal review.
+
+Artifact cleanup uses Trash or Recycle Bin and keeps the checkout. A move may free no space until you empty Trash yourself. Pins, exclusions and Git locks still apply. Older project cleanup commands skip linked or ambiguous Git checkouts. Use `dust --history --json` for outcomes and logical byte counts. See the [platform checks](docs/releases/worktree-cleaner-checks.md).
+
+### Permanently delete selected Trash items
+
+Open **Trash** in the desktop app. Select the specific items Dust moved, choose **Review Deletion**, and check the original paths, Trash locations and sizes. Nothing starts selected. Type `DELETE SELECTED` to enable permanent deletion. Cancel keeps the items in Trash.
+
+In the terminal, list the receipts and substitute the exact IDs you want to review.
+
+```sh
+dust trash list
+dust trash list --json
+dust trash delete ID1 ID2 --dry-run
+dust trash delete ID1 ID2
+```
+
+The last command prompts in an interactive terminal. Enter `DELETE SELECTED` to proceed or press Enter to cancel. **Deletion is permanent.** The command accepts Dust receipt IDs only. It has no empty-all or unattended mode. If you rebuilt a project after cleanup, the new files at the original location stay in place.
+
+Dust checks the native Trash entry against the file identities, sizes and timestamps recorded at the move. A mismatch, a pin or exclusion, an unsafe link, or an unverifiable receipt blocks deletion. Older receipts without a file inventory remain usable for restore where supported. Only new verified moves qualify here. On Windows, Dust requires a matching entry in the local Recycle Bin. Use the system Trash for items Dust cannot verify.
+
+The preview shows **logical size**, counting internal hard links once. After confirmation Dust shows each outcome and samples **available space** on the same volume before and after the batch. The observed change can be smaller than the selected size, zero or negative. Other disk activity, filesystem snapshots and delayed reclamation can affect the measurement. Missing measurements are reported as unavailable.
 
 ### Scripting, History, and Scheduled Runs
 
@@ -223,7 +329,7 @@ dust --print-schedule weekly
 
 | Flag | Targets |
 | --- | --- |
-| `--go` | Go build and module caches from `go env`, with OS-native fallbacks (`~/Library/Caches/go-build` on macOS, `$XDG_CACHE_HOME/go-build` on Linux, `%LocalAppData%\go-build` on Windows, and `~/go/pkg/mod`) |
+| `--go` | Permanent cleanup runs `go clean -cache` for the verified default Go build cache, including entries added after review. Downloaded modules and fuzz inputs are kept. Trash uses reviewed buckets. |
 | `--rust` | `registry/cache`, `registry/src`, `git/checkouts` and `git/db` under `$CARGO_HOME` or `~/.cargo`. Installed binaries are preserved. |
 | `--node` | npm, pnpm, Yarn, Bun and Playwright |
 | `--python` | pip and uv inspection |
@@ -257,9 +363,12 @@ Use `--config PATH` to load an explicit file instead of the default path. CLI fl
 # Workspace roots scanned automatically when launching the TUI without --projects.
 project_roots = ["~/Workspaces", "~/Projects"]
 
-# Paths pinned against scanning or deletion. Any target matching or nested
+# Paths excluded from scanning or deletion. Any target matching or nested
 # under an excluded path is skipped.
 exclude = ["~/Workspaces/critical-repo"]
+
+# Paths pinned via `dust projects pin` (skipped during cleanup).
+pins = []
 
 [defaults]
 trash = true

@@ -1,9 +1,17 @@
 #[cfg(any(windows, test))]
+mod backend;
+#[cfg(any(windows, test))]
+mod disk;
+#[cfg(any(windows, test))]
 mod execute;
 #[cfg(target_os = "linux")]
 mod helper;
 #[cfg(any(windows, test))]
 mod inventory;
+#[cfg(any(windows, test))]
+mod maintenance;
+#[cfg(any(windows, test))]
+mod reclaim;
 #[cfg(any(windows, test))]
 mod report;
 #[cfg(any(windows, test))]
@@ -11,7 +19,11 @@ pub(crate) mod review;
 #[cfg(any(windows, test))]
 mod setup;
 #[cfg(any(windows, test))]
+mod storage;
+#[cfg(any(windows, test))]
 mod transport;
+#[cfg(test)]
+mod windows_reclaim;
 mod wire;
 
 #[cfg(target_os = "linux")]
@@ -32,6 +44,25 @@ use args::Command;
 #[cfg(windows)]
 pub fn run(args: Args) -> anyhow::Result<()> {
     match args.command {
+        Command::Storage { distro, json } => storage::run(distro.as_deref(), false, json)?,
+        Command::Reclaim {
+            distro,
+            dry_run,
+            json,
+        } => {
+            if !dry_run {
+                use std::io::{self, IsTerminal};
+                anyhow::ensure!(
+                    io::stdin().is_terminal()
+                        && io::stdout().is_terminal()
+                        && io::stderr().is_terminal(),
+                    "Live reclaim requires an interactive terminal. Use --dry-run."
+                );
+                reclaim::require_live(&reclaim::Platform::default())?;
+                anyhow::bail!("No validated compaction backend");
+            }
+            storage::run(Some(&distro), true, json)?;
+        }
         Command::Setup { distro } => {
             let selected = inventory::select(&inventory::list()?, &distro)?;
             let bundle = std::env::current_exe()?.with_file_name("helpers");

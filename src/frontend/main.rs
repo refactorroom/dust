@@ -2,8 +2,11 @@ mod cli;
 #[cfg(target_os = "macos")]
 mod desktop;
 mod inspect;
+mod projects;
+mod trash;
 mod tui;
 mod ui;
+mod worktrees;
 #[cfg(any(windows, target_os = "linux", test))]
 mod wsl;
 
@@ -16,7 +19,7 @@ fn main() -> anyhow::Result<()> {
 
 fn run(cli: Cli) -> anyhow::Result<()> {
     if let Some(command) = cli.command {
-        return command.run();
+        return command.run(cli.config);
     }
     if cli.init_config {
         if cli.dry_run {
@@ -43,6 +46,12 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
     if cli.macos && !cfg!(target_os = "macos") {
         anyhow::bail!("--macos is unsupported on this host");
+    }
+    if cli.desktop_projects {
+        #[cfg(not(target_os = "macos"))]
+        anyhow::bail!("--desktop-projects is unsupported on this host");
+        #[cfg(target_os = "macos")]
+        return desktop::run_projects(&cli);
     }
     if cli.desktop {
         #[cfg(not(target_os = "macos"))]

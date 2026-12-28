@@ -9,18 +9,39 @@ use crate::{CleanResult, CleanStatus, DeleteMode};
 
 const THIRTY_DAYS_SECS: u64 = 30 * 24 * 60 * 60;
 
+pub fn format_unix_utc(timestamp_unix: u64) -> String {
+    let days_since_epoch = (timestamp_unix / 86_400) as i64;
+    let secs_of_day = timestamp_unix % 86_400;
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+
+    // Howard Hinnant's civil_from_days algorithm.
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
 /// A single recorded cleanup run stored in the append-only JSONL history log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEntry {
     /// Unix timestamp in seconds when the cleanup completed.
     pub timestamp_unix: u64,
-    /// Deletion mode used (`"trash"` or `"permanent"`).
+    /// Deletion mode or worktree action.
     pub mode: String,
     /// Total bytes reclaimed across all freed targets in this run.
     pub reclaimed_bytes: u64,
     /// Number of targets cleaned with `CleanStatus::Freed`.
     pub items_cleaned: usize,
-    /// Set on per-action records from a combined Windows/WSL review.
+    /// Environment name for a Windows/WSL review or checkout path for a worktree action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

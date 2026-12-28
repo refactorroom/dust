@@ -98,7 +98,7 @@ fn brew_go(launcher: &Path, prefix: &Path, cwd: &Path, project: Option<&Path>) -
     Some(real)
 }
 
-fn tool_path(
+pub(crate) fn tool_path(
     program: &str,
     project: Option<&Path>,
     guard: crate::walk::Guard<'_>,

@@ -12,44 +12,75 @@ struct DustApp: App {
     }
 }
 
-private let ink = Color(red: 0.04, green: 0.14, blue: 0.26)
-private let ocean = Color(red: 0.01, green: 0.39, blue: 0.76)
-private let muted = Color(red: 0.29, green: 0.38, blue: 0.47)
+let ink = Color(red: 0.04, green: 0.14, blue: 0.26)
+let ocean = Color(red: 0.01, green: 0.39, blue: 0.76)
+let muted = Color(red: 0.29, green: 0.38, blue: 0.47)
+let surface = Color(red: 0.965, green: 0.982, blue: 1)
 
 extension Cache {
+    var groupName: String {
+        name.components(separatedBy: " / ")[0]
+    }
     var bulkItems: [Cache] {
         (parts.isEmpty ? [self] : parts).filter { $0.eligible && !$0.individual }
     }
     var style: (symbol: String, detail: String, color: Color) {
-        switch name {
-        case "Rust Cargo Cache": return ("shippingbox", "Registry packages and Git sources", Color(red: 0.86, green: 0.39, blue: 0.19))
-        case "Go Cache": return ("chevron.left.forwardslash.chevron.right", "Modules, builds, tests and fuzzing", .cyan)
-        case "npm Cache": return ("square.stack.3d.up", "Downloaded Node packages", .red)
-        case "pnpm Store": return ("square.grid.2x2", "Shared package files", .orange)
-        case "Yarn Cache": return ("archivebox", "Downloaded JavaScript packages", .blue)
+        switch groupName {
+        case "Rust Cargo Cache": return ("gearshape", "Registry packages and Git sources", Color(red: 0.76, green: 0.27, blue: 0.14))
+        case "Go Cache": return ("chevron.left.forwardslash.chevron.right", "Builds and tests · Keeps downloaded modules", Color(red: 0.00, green: 0.62, blue: 0.78))
+        case "gopls": return ("text.magnifyingglass", "Go language server index cache", Color(red: 0.06, green: 0.46, blue: 0.43))
+        case "golangci-lint": return ("checkmark.seal", "Go linter analysis cache", Color(red: 0.05, green: 0.56, blue: 0.53))
+        case "npm Cache": return ("shippingbox", "Downloaded Node packages", Color(red: 0.78, green: 0.21, blue: 0.21))
+        case "pnpm Store": return ("square.grid.2x2", "Shared package files", Color(red: 0.88, green: 0.48, blue: 0.11))
+        case "Yarn Cache": return ("archivebox", "Downloaded JavaScript packages", Color(red: 0.17, green: 0.56, blue: 0.73))
         case "Xcode DerivedData": return ("hammer", "Build products and indexes", ocean)
-        case "Homebrew Cache": return ("arrow.down.to.line", "Downloaded formulas and bottles", Color(red: 0.77, green: 0.55, blue: 0.12))
-        default: return ("cube", eligible ? "Review before deletion" : "Inspect cache details", Color(red: 0.02, green: 0.62, blue: 0.65))
+        case "Homebrew Cache": return ("mug", "Downloaded formulas and bottles", Color(red: 0.77, green: 0.49, blue: 0.09))
+        case "pip Cache": return ("shippingbox", "Downloaded Python wheels and packages", Color(red: 0.22, green: 0.46, blue: 0.67))
+        case "uv Cache": return ("bolt", "Python packages and virtual environments", Color(red: 0.43, green: 0.34, blue: 0.81))
+        case "Docker Build Cache": return ("cube.transparent", "BuildKit layers and cache mounts", Color(red: 0.05, green: 0.60, blue: 0.86))
+        case "Docker Dangling Images": return ("square.stack", "Untagged container image layers", Color(red: 0.08, green: 0.48, blue: 0.78))
+        case "Gradle Cache": return ("cube", "Build outputs and downloaded artifacts", Color(red: 0.09, green: 0.54, blue: 0.45))
+        case "Maven Cache": return ("cube", "Local Java repository artifacts", Color(red: 0.72, green: 0.26, blue: 0.22))
+        default: return ("folder", eligible ? "Review before deletion" : "Inspect cache details", Color(red: 0.24, green: 0.42, blue: 0.56))
         }
     }
 }
 
 // Use the property wrapper on SDKs where the State macro requires full Xcode.
-private typealias LocalState<Value> = State<Value>
+typealias LocalState<Value> = State<Value>
+
+private enum DashboardTab: String, CaseIterable, Identifiable {
+    case global = "Global Caches"
+    case projects = "Projects"
+    case worktrees = "Worktrees"
+    case trash = "Trash"
+
+    var id: String { rawValue }
+}
 
 struct Dashboard: View {
     private static let mascot = Bundle.main.url(forResource: "mascot", withExtension: "png")
         .flatMap { NSImage(contentsOf: $0) } ?? NSApp.applicationIconImage!
 
+    @LocalState private var tab: DashboardTab = .global
     @LocalState private var cleaner = Cleaner()
     @LocalState private var caches: [Cache] = []
     @LocalState private var pending: Review?
     @LocalState private var reviewedRows: [Cache] = []
     @LocalState private var showingAccessHelp = false
     @LocalState private var busy = true
+    @LocalState private var projectsBusy = false
+    @LocalState private var worktreesBusy = false
+    @LocalState private var trashBusy = false
     @LocalState private var status = "Scanning caches…"
-    @LocalState private var failure: String?
+    @LocalState private var projectsStatus = "Choose folders to scan"
+    @LocalState private var worktreesStatus = "Choose a location"
+    @LocalState private var trashStatus = "Checking Trash…"
+    @LocalState private var failure: FailureReport?
     @LocalState private var scan = 0
+    @LocalState private var projectRescan = 0
+    @LocalState private var worktreeRescan = 0
+    @LocalState private var trashRescan = 0
     @LocalState private var hop = 0
     @LocalState private var expanded: Set<String> = []
     @LocalState private var hovered: String?
@@ -67,7 +98,7 @@ struct Dashboard: View {
             reviewedRows = rows
             pending = review
         } catch {
-            failure = "Review expired. Rescan before cleaning."
+            failure = FailureReport(message: "Review expired. Rescan before cleaning.")
         }
     }
 
@@ -83,10 +114,13 @@ struct Dashboard: View {
             if let selection {
                 let results = try await cleaner.run(selection)
                 let errors = results.filter { !$0.error.isEmpty }
-                if !errors.isEmpty {
-                    failure = errors.map { "\($0.name) — \($0.error)" }.joined(separator: "\n")
-                }
                 message = "Deleted \(results.count - errors.count) of \(results.count) items"
+                if errors.isEmpty && reviewedRows.contains(where: { $0.groupName == "Go Cache" }) {
+                    message += " · \(size(results.total)) removed"
+                }
+                if !errors.isEmpty {
+                    failure = FailureReport(message: message, errors: errors)
+                }
             }
             let items = try await cleaner.run().grouped
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.45)) {
@@ -96,9 +130,31 @@ struct Dashboard: View {
             }
             status = message.isEmpty ? "Scanned " + Date.now.formatted(date: .omitted, time: .shortened) : message
         } catch {
-            failure = error.localizedDescription
+            if failure != nil {
+                failure?.details.append("Rescan failed. " + error.localizedDescription)
+            } else {
+                failure = FailureReport(message: error.localizedDescription)
+            }
             caches = []
             status = "Scan unavailable"
+        }
+    }
+
+    private var activeBusy: Bool {
+        switch tab {
+        case .global: busy
+        case .projects: projectsBusy
+        case .worktrees: worktreesBusy
+        case .trash: trashBusy
+        }
+    }
+
+    private var activeStatus: String {
+        switch tab {
+        case .global: status
+        case .projects: projectsStatus
+        case .worktrees: worktreesStatus
+        case .trash: trashStatus
         }
     }
 
@@ -108,14 +164,115 @@ struct Dashboard: View {
                 Image(systemName: "wind").foregroundStyle(ocean)
                     .symbolEffect(.bounce, value: reduceMotion ? 0 : scan)
                 Text("dust").font(.system(size: 22, weight: .bold, design: .rounded))
-                Spacer()
-                if busy { ProgressView().controlSize(.small) }
-                Text(status).font(.callout).foregroundStyle(muted)
-                Button { Task { await refresh() } } label: {
+                Picker("View", selection: $tab) {
+                    ForEach(DashboardTab.allCases) { item in
+                        Text(item.rawValue).tag(item)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .font(.body)
+                .frame(width: 334)
+                .padding(.leading, 4)
+                .disabled(trashBusy)
+                .onChange(of: tab) { _, next in
+                    if next == .trash { trashRescan += 1 }
+                }
+                Spacer(minLength: 0)
+                if activeBusy { ProgressView().controlSize(.small) }
+                Text(activeStatus).font(.callout).foregroundStyle(muted).lineLimit(1).help(activeStatus)
+                Button {
+                    switch tab {
+                    case .global:
+                        Task { await refresh() }
+                    case .projects:
+                        projectRescan += 1
+                    case .worktrees:
+                        worktreeRescan += 1
+                    case .trash:
+                        trashRescan += 1
+                    }
+                } label: {
                     Label("Rescan", systemImage: "arrow.clockwise")
-                }.keyboardShortcut("r").disabled(busy)
+                }.keyboardShortcut("r").disabled(activeBusy)
             }.font(.title2).padding(.top, 6)
 
+            ZStack {
+                globalContent
+                    .opacity(tab == .global ? 1 : 0)
+                    .allowsHitTesting(tab == .global)
+                    .accessibilityHidden(tab != .global)
+                    .disabled(tab != .global)
+
+                ProjectsView(
+                    mascot: Self.mascot,
+                    rescanTrigger: projectRescan,
+                    hop: $hop,
+                    busy: $projectsBusy,
+                    status: $projectsStatus
+                )
+                .opacity(tab == .projects ? 1 : 0)
+                .allowsHitTesting(tab == .projects)
+                .accessibilityHidden(tab != .projects)
+                .disabled(tab != .projects)
+
+                WorktreesView(
+                    mascot: Self.mascot,
+                    rescanTrigger: worktreeRescan,
+                    hop: $hop,
+                    busy: $worktreesBusy,
+                    status: $worktreesStatus
+                )
+                .opacity(tab == .worktrees ? 1 : 0)
+                .allowsHitTesting(tab == .worktrees)
+                .accessibilityHidden(tab != .worktrees)
+                .disabled(tab != .worktrees)
+
+                TrashView(
+                    mascot: Self.mascot,
+                    rescanTrigger: trashRescan,
+                    hop: $hop,
+                    busy: $trashBusy,
+                    status: $trashStatus
+                )
+                .opacity(tab == .trash ? 1 : 0)
+                .allowsHitTesting(tab == .trash)
+                .accessibilityHidden(tab != .trash)
+                .disabled(tab != .trash)
+            }
+        }
+        .padding(.horizontal, 28).frame(minWidth: 600, minHeight: 450)
+        .foregroundStyle(ink).background(surface)
+        .task { await refresh() }
+        .alert("Full Disk Access Help", isPresented: $showingAccessHelp) {
+            Button("Open System Settings") {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("If a cache reports an access issue, you can enable Dust in Privacy & Security → Full Disk Access. This grants broad access to private files. Reopen Dust or rescan after changing the setting.")
+        }
+        .sheet(item: $pending) { review in
+            ReviewSheet(
+                review: review,
+                rows: reviewedRows,
+                onCancel: { pending = nil },
+                onConfirm: {
+                    pending = nil
+                    Task { await refresh(review) }
+                }
+            )
+        }
+        .sheet(item: $failure) { report in
+            FailureSheet(report: report)
+        }
+    }
+
+    @ViewBuilder
+    private var globalContent: some View {
+        VStack(spacing: 0) {
             HStack(spacing: 21) {
                 Mascot(image: Self.mascot, trigger: hop)
                     .onHover { if $0 { hop += 1 } }
@@ -163,46 +320,6 @@ struct Dashboard: View {
             }.buttonStyle(.plain)
                 .foregroundStyle(muted).font(.callout).padding(.vertical, 12)
         }
-        .padding(.horizontal, 28).frame(minWidth: 550, minHeight: 450)
-        .foregroundStyle(ink).background(Color(red: 0.965, green: 0.982, blue: 1))
-        .task { await refresh() }
-        .alert("Full Disk Access Help", isPresented: $showingAccessHelp) {
-            Button("Open System Settings") {
-                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
-                    NSWorkspace.shared.open(url)
-                }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("If a cache reports an access issue, you can enable Dust in Privacy & Security → Full Disk Access. This grants broad access to private files. Reopen Dust or rescan after changing the setting.")
-        }
-        .sheet(item: $pending) { review in
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Permanently delete \(review.count) items (\(size(review.bytes)))?")
-                    .font(.title2.bold())
-                Text("This cannot be undone. Files bypass Trash.").foregroundStyle(.red)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(reviewedRows) { row in
-                            Text(row.name + " · " + size(row.bytes)).fontWeight(.medium)
-                            Text(row.impact).foregroundStyle(.secondary).textSelection(.enabled)
-                            Divider()
-                        }
-                    }
-                }.frame(maxHeight: 340)
-                HStack {
-                    Spacer()
-                    Button("Cancel", role: .cancel) { pending = nil }.keyboardShortcut(.cancelAction)
-                    Button("Permanently Delete", role: .destructive) {
-                        pending = nil
-                        Task { await refresh(review) }
-                    }.buttonStyle(.borderedProminent).tint(.red)
-                }
-            }.padding(24).frame(width: 520)
-        }
-        .alert("Dust couldn’t finish", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(failure ?? "") }
     }
 
     private var chart: some View {
@@ -283,10 +400,8 @@ struct Dashboard: View {
     private func summary(_ cache: Cache) -> some View {
         let style = cache.style
         return HStack(spacing: 14) {
-            Image(systemName: style.symbol).font(.system(size: 17, weight: .medium))
-                .foregroundStyle(style.color).frame(width: 38, height: 38)
-                .background(style.color.opacity(0.11), in: RoundedRectangle(cornerRadius: 10))
-                .scaleEffect(hovered == cache.id && !reduceMotion ? 1.1 : 1)
+            CacheIcon(cache: cache, size: 38)
+                .scaleEffect(hovered == cache.id && !reduceMotion ? 1.04 : 1)
             VStack(alignment: .leading, spacing: 3) {
                 Text(cache.name).font(.system(size: 14, weight: .semibold))
                 Text(style.detail).foregroundStyle(muted).font(.callout)

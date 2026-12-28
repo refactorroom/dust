@@ -40,9 +40,10 @@ fn headless() {
         .file_name();
     let verify = Command::new(std::env::current_exe().unwrap())
         .env_clear()
+        .current_dir(root)
         .env("HOME", root)
         .env("XDG_DATA_HOME", &data)
-        .env("RECEIPT", id)
+        .env("DUST_TEST_RESTORE_RECEIPT", id)
         .args(["--exact", "restore_collision"])
         .output()
         .unwrap();
@@ -81,9 +82,15 @@ fn different_filesystem() {
 #[test]
 fn restore_collision() {
     use std::fs;
-    let Ok(id) = std::env::var("RECEIPT") else {
+    let Ok(id) = std::env::var("DUST_TEST_RESTORE_RECEIPT") else {
         return;
     };
+    let cwd = std::env::current_dir().unwrap();
+    assert_eq!(dirs::home_dir().unwrap().canonicalize().unwrap(), cwd);
+    assert_eq!(
+        dirs::data_local_dir().unwrap().canonicalize().unwrap(),
+        cwd.join("data")
+    );
     let to = dust::restore_destination(&id).unwrap();
     let record = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap())
         .join("dust/moves")
