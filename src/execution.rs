@@ -324,6 +324,66 @@ fn remove(p: &Path, expected: &policy::Stamp) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_trash_moves_only_the_unpinned_build_into_a_private_fixture() {
+        use std::fs;
+        let tmp = tempfile::tempdir().unwrap();
+        let workspace = tmp.path().join("workspace");
+        let trash = tmp.path().join("test-trash");
+        fs::create_dir(&trash).unwrap();
+        for name in ["alpha", "beta"] {
+            let root = workspace.join(name);
+            fs::create_dir_all(root.join("target/debug")).unwrap();
+            fs::write(root.join("Cargo.toml"), "[package]").unwrap();
+            fs::write(root.join("target/debug/a.rlib"), name).unwrap();
+        }
+        let options = crate::ProjectScanOptions {
+            roots: vec![workspace.clone()],
+            aggressive: false,
+            older_than_days: None,
+            pins: vec![],
+            excludes: vec![],
+            now: std::time::SystemTime::now(),
+        };
+        let cancel = AtomicBool::new(false);
+        let report = crate::explore_projects(&options, &cancel).unwrap();
+        let ids: Vec<_> = report
+            .projects
+            .iter()
+            .flat_map(|p| p.artifacts.iter().map(|a| a.id.clone()))
+            .collect();
+        let mut review =
+            crate::plan_from_project_artifacts(&report, &ids, &options).review(DeleteMode::Trash);
+        let preview = review.preview();
+        assert_eq!(preview.count(), 2);
+        let confirmed = review.confirm(&preview).unwrap();
+        let moved = trash.join("target");
+        let results = confirmed.run(
+            &cancel,
+            Ok(&[workspace.join("beta")]),
+            |snapshot| {
+                assert!(snapshot.path.ends_with("alpha/target"));
+                fs::rename(&snapshot.path, &moved)?;
+                Ok("fixture".into())
+            },
+            None,
+        );
+        assert_eq!(results.len(), 2);
+        assert!(results
+            .iter()
+            .any(|r| matches!(r.status, CleanStatus::Moved(_))));
+        assert!(results
+            .iter()
+            .any(|r| matches!(r.status, CleanStatus::Skipped(_))));
+        assert!(!workspace.join("alpha/target").exists());
+        assert_eq!(fs::read(moved.join("debug/a.rlib")).unwrap(), b"alpha");
+        assert_eq!(
+            fs::read(workspace.join("beta/target/debug/a.rlib")).unwrap(),
+            b"beta"
+        );
+    }
+
     #[test]
     fn partial_batch() {
         let t = tempfile::tempdir().unwrap();

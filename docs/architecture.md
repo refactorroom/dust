@@ -13,6 +13,14 @@ Run `make architecture` from the repository root. The harness uses Cargo and tem
 
 Run `cargo test --locked` for the full suite, including individual cleaners and filesystem safety checks.
 
+## Testing Trash safely
+
+macOS FileManager and the Windows shell use the signed-in account's Trash or Recycle Bin even when a test sets a temporary `HOME`. Cargo also builds the CLI used by process tests without `cfg(test)`.
+
+- Use the injected mover in [execution tests](../src/execution.rs) to verify successful project moves and pin handling. Keep the destination inside the test's temporary directory.
+- For macOS and Windows process tests, preview Trash operations or remove the fixture from the reviewed path before confirming to exercise stale-item protection. Never send an eligible fixture to the native Trash.
+- On Linux, set `HOME` and `XDG_DATA_HOME` in a child process and verify that the moved files land under the temporary `XDG_DATA_HOME/Trash/files`.
+
 ## Adding a module
 
 For example, to add a new cache family called `python`, create `src/cleaners/python.rs` and declare `mod python;` in `src/cleaners/mod.rs`. Register the cleaner separately and add tests for its behavior. A module declaration alone does not enable a cleaner.

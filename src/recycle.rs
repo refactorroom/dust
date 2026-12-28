@@ -74,6 +74,11 @@ fn log(file: &mut fs::File, record: &Record) -> io::Result<()> {
     file.sync_all()
 }
 pub(crate) fn move_item(s: &Snapshot) -> io::Result<String> {
+    // Unit tests inject a mover through ConfirmedPlan::run.
+    // Fail before creating a journal even if a policy test unexpectedly passes.
+    if cfg!(test) {
+        panic!("unit test reached the system Trash for {:?}", s.path);
+    }
     let dir = journal()?;
     check(!dir.starts_with(&s.path))?;
     private_destination(s, &dir)?;

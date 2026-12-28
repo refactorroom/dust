@@ -323,6 +323,13 @@ pub fn run_command_capture_with_timeout(
     Ok(String::from_utf8_lossy(&stdout).into_owned())
 }
 
+fn move_to_system_trash(path: &Path) -> Result<(), DustError> {
+    if cfg!(test) {
+        panic!("unit test reached the system Trash for {path:?}");
+    }
+    trash::delete(path).map_err(|err| DustError::Trash(err.to_string()))
+}
+
 /// Safely deletes or previews `path` within `allowed_root` according to `mode`, returning bytes freed.
 pub fn safe_delete_path_within(
     path: &Path,
@@ -345,7 +352,7 @@ pub fn safe_delete_path_within(
         match mode {
             DeleteMode::DryRun => return Ok(0),
             DeleteMode::Trash => {
-                trash::delete(&link_path).map_err(|err| DustError::Trash(err.to_string()))?;
+                move_to_system_trash(&link_path)?;
                 return Ok(0);
             }
             DeleteMode::Permanent => {
@@ -366,7 +373,7 @@ pub fn safe_delete_path_within(
     match mode {
         DeleteMode::DryRun => Ok(size),
         DeleteMode::Trash => {
-            trash::delete(&canon).map_err(|err| DustError::Trash(err.to_string()))?;
+            move_to_system_trash(&canon)?;
             Ok(size)
         }
         DeleteMode::Permanent => {

@@ -978,14 +978,20 @@ fn projects_subcommands_scan_list_pin_and_clean_respect_policy() {
     assert!(String::from_utf8_lossy(&no_yes_out.stderr).contains("Noninteractive"));
     assert!(proj_a.join("target/debug/a.rlib").exists());
 
-    // 5. Clean with --trash --yes -> moves eligible unpinned target to Trash, skips pinned project.
+    // 5. Only Freedesktop Trash is redirected by the isolated XDG_DATA_HOME.
+    // FileManager and the Windows shell use the signed-in account even with a
+    // temporary HOME. On those hosts clean only the disposable fixture directly.
+    #[cfg(target_os = "linux")]
+    let mode = "--trash";
+    #[cfg(not(target_os = "linux"))]
+    let mode = "--permanent";
     let clean_out = run(&[
         "projects",
         "clean",
         root1.to_str().unwrap(),
         "--config",
         cfg.to_str().unwrap(),
-        "--trash",
+        mode,
         "--yes",
     ]);
     assert!(
@@ -996,6 +1002,19 @@ fn projects_subcommands_scan_list_pin_and_clean_respect_policy() {
     );
     assert!(!proj_a.join("target").exists());
     assert!(proj_b.join("target/debug/b.rlib").exists());
+    #[cfg(target_os = "linux")]
+    {
+        let files = home.join(".local/share/Trash/files");
+        let moved = std::fs::read_dir(files)
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(
+            std::fs::read(moved[0].path().join("debug/a.rlib")).unwrap(),
+            vec![0; 4096]
+        );
+    }
 
     // 6. Unpin proj_b, then test relative pin/unpin across working directories.
     let unpin_out = run(&[
@@ -1091,7 +1110,7 @@ fn projects_subcommands_scan_list_pin_and_clean_respect_policy() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn desktop_projects_session_scans_pins_and_trashes_with_review_token() {
+fn desktop_projects_session_scans_pins_and_rechecks_the_reviewed_target() {
     use std::io::{BufRead, BufReader};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -1187,7 +1206,8 @@ fn desktop_projects_session_scans_pins_and_trashes_with_review_token() {
         .expect("alpha in rescan");
     assert_eq!(alpha["pinned"], false);
 
-    // 3. Preview alpha's artifact with mode: "trash", then confirm with token
+    // 3. Exercise the real confirmation token without letting FileManager move
+    // anything. Relocate the reviewed fixture before submitting the token.
     let alpha_artifact_id = alpha["artifacts"][0]["id"].as_str().unwrap().to_string();
     writeln!(
         input,
@@ -1207,17 +1227,24 @@ fn desktop_projects_session_scans_pins_and_trashes_with_review_token() {
     let token = preview_resp["token"].as_str().unwrap().to_string();
     assert!(!token.is_empty());
 
+    let saved = tmp.path().join("saved-target");
+    std::fs::rename(proj_a.join("target"), &saved).unwrap();
     writeln!(input, "{}", serde_json::json!({"confirm": token})).unwrap();
     let confirm_resp = read();
     let results = confirm_resp["results"].as_array().unwrap();
     assert_eq!(results.len(), 1);
     assert!(
-        results[0]["status"].get("Moved").is_some(),
-        "expected Moved status, got {:?}",
+        results[0]["status"].get("Skipped").is_some(),
+        "expected a missing target to be skipped, got {:?}",
         results[0]["status"]
     );
     assert!(!proj_a.join("target").exists());
+    assert_eq!(
+        std::fs::read(saved.join("debug/a.rlib")).unwrap(),
+        b"abcdef"
+    );
     assert!(proj_b.join("target/debug/b.rlib").exists());
+    assert!(!home.join("Library/Application Support/dust/moves").exists());
 
     drop(child.stdin.take());
     assert!(child.wait().unwrap().success());
