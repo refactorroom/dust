@@ -363,6 +363,23 @@ pub fn desktop_caches(
     Ok(results)
 }
 
+/// Independent WSL measurements. Trash and cache sizes are logical bytes.
+#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WslUsage {
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub root_used_bytes: Option<u64>,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub trash_bytes: Option<u64>,
+    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
+    pub cache_bytes: Option<u64>,
+    pub warnings: Vec<String>,
+    pub trash: Vec<(String, u64)>,
+}
+
+#[cfg(target_os = "linux")]
+pub use wsl_scope::wsl_usage;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,20 +553,3 @@ mod tests {
         }
     }
 }
-
-/// Independent WSL measurements. Trash and cache sizes are logical bytes.
-#[derive(Debug, Default, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct WslUsage {
-    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
-    pub root_used_bytes: Option<u64>,
-    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
-    pub trash_bytes: Option<u64>,
-    #[serde(deserialize_with = "serde::Deserialize::deserialize")]
-    pub cache_bytes: Option<u64>,
-    pub warnings: Vec<String>,
-    pub trash: Vec<(String, u64)>,
-}
-
-#[cfg(target_os = "linux")]
-pub use wsl_scope::wsl_usage;
