@@ -3,6 +3,7 @@ mod cli;
 mod desktop;
 mod inspect;
 mod projects;
+mod trash;
 mod tui;
 mod ui;
 mod worktrees;

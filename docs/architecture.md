@@ -18,7 +18,7 @@ Run `cargo test --locked` for the full suite, including individual cleaners and 
 macOS FileManager and the Windows shell use the signed-in account's Trash or Recycle Bin even when a test sets a temporary `HOME`. Cargo also builds the CLI used by process tests without `cfg(test)`.
 
 - Use the injected mover in [execution tests](../src/execution.rs) to verify successful project moves and pin handling. Keep the destination inside the test's temporary directory.
-- For macOS and Windows process tests, preview Trash operations or remove the fixture from the reviewed path before confirming to exercise stale-item protection. Never send an eligible fixture to the native Trash.
+- For macOS and Windows process tests, preview Trash operations or remove the fixture from the reviewed path before confirming to exercise stale-item protection. Never send an eligible fixture to the native Trash. The [receipt tests](../src/recycle.rs) use a private directory on macOS.
 - On Linux, set `HOME` and `XDG_DATA_HOME` in a child process and verify that the moved files land under the temporary `XDG_DATA_HOME/Trash/files`.
 
 ## Adding a module

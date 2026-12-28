@@ -76,7 +76,7 @@ Self::Unknown=>"Blocked. Cannot verify recovery. Possible permanent data loss."
 }
     }
 }
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq, serde::Serialize)]
 pub(crate) struct Stamp {
     pub id: Id,
     pub links: u64,
@@ -274,6 +274,49 @@ impl Snapshot {
         scoped_stamp(path, self.provider != "go-build")
     }
 
+    /// Only the receipt verifier may authorize deletion of this exact tree.
+    /// No provider discovery or lookup of the original project is needed.
+    pub(crate) fn trashed(path: &Path) -> std::io::Result<Self> {
+        platform::validate_root(path).map_err(std::io::Error::other)?;
+        let ancestors = parents(path)?;
+        let root = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("missing Trash parent"))?;
+        let volume = stamp(root)?.id.0;
+        #[cfg(target_os = "linux")]
+        let mount = mount_id(root)?;
+        let mut entries = BTreeMap::new();
+        for entry in walkdir::WalkDir::new(path)
+            .follow_root_links(false)
+            .same_file_system(true)
+        {
+            let entry = entry?;
+            let p = entry.path();
+            let m = scoped_stamp(p, true)?;
+            require(m.id.0 == volume && (p != path || m.dir))?;
+            #[cfg(target_os = "linux")]
+            require(mount_id(p)? == mount)?;
+            entries.insert(
+                p.strip_prefix(path)
+                    .map_err(std::io::Error::other)?
+                    .to_owned(),
+                m,
+            );
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            root: root.to_owned(),
+            provider: "trash",
+            evidence: String::new(),
+            ancestors,
+            manifest: None,
+            lockfile: None,
+            entries,
+            risk: Recovery::Unknown,
+            wsl: false,
+        })
+    }
+
     pub(crate) fn risk(&self) -> Recovery {
         self.risk
     }
@@ -318,7 +361,6 @@ impl Snapshot {
         }
         Ok(snap)
     }
-    #[cfg(unix)]
     pub fn matches_tree(&self, base: &Path) -> bool {
         #[cfg(target_os = "linux")]
         if self.wsl {

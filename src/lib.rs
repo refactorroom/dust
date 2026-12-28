@@ -17,6 +17,7 @@ mod history;
 mod measure;
 mod policy;
 mod recycle;
+pub mod trash_review;
 pub use recycle::{restore, restore_destination};
 mod execution;
 mod review;

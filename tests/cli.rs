@@ -1333,3 +1333,57 @@ fn desktop_projects_session_scans_pins_and_rechecks_the_reviewed_target() {
     let reject_status = reject_child.wait().unwrap();
     assert!(!reject_status.success());
 }
+
+#[cfg(unix)]
+#[test]
+fn trash_selection_requires_receipts_and_interactive_consent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().canonicalize().unwrap();
+    let config = home.join("config.toml");
+    let cli = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_dust"))
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env("XDG_DATA_HOME", home.join("data"))
+            .env("DUST_CONFIG_PATH", &config)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = cli(&["trash", "list", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let body = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap();
+    assert_eq!(body["items"], serde_json::json!([]));
+    assert!(!home.join("data").exists() && !home.join("Library").exists());
+    for args in [
+        &["trash", "delete"][..],
+        &["trash", "delete", "../other", "--dry-run"],
+        &["trash", "delete", "all", "--yes"],
+        &["trash", "delete", "123-456", "--force"],
+        &["trash", "delete", "123-456", "--json"],
+        &["trash", "delete", "123-456"],
+    ] {
+        assert!(!cli(args).status.success(), "{args:?}");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let project = home.join("demo");
+        std::fs::create_dir_all(project.join("target/debug")).unwrap();
+        std::fs::write(project.join("Cargo.toml"), "[package]").unwrap();
+        std::fs::write(project.join("target/debug/a.rlib"), "output").unwrap();
+        let out = cli(&["--projects", project.to_str().unwrap(), "--trash", "--yes"]);
+        assert!(out.status.success(), "{out:?}");
+        let out = cli(&["trash", "list", "--json"]);
+        let body = serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap();
+        let id = body["items"][0]["id"].as_str().unwrap();
+        let dry = cli(&["trash", "delete", id, "--dry-run"]);
+        assert!(dry.status.success(), "{dry:?}");
+        assert!(String::from_utf8_lossy(&dry.stdout).contains("Dry run."));
+        assert!(!cli(&["trash", "delete", id]).status.success());
+        assert!(home
+            .join("data/Trash/files")
+            .join(id)
+            .join("debug/a.rlib")
+            .is_file());
+    }
+}

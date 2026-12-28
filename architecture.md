@@ -17,6 +17,7 @@ src/
 ├── review.rs           Selection, preview and confirmation
 ├── execution.rs        Revalidation, execution-time pin recheck and deletion
 ├── recycle.rs          Native Trash, journal and restore
+├── trash_review.rs     Receipt verification, selected deletion and volume measurement
 ├── scanner.rs          Project discovery and artifact matching
 ├── utils.rs            Filesystem checks, Activity boundary and external commands
 └── frontend/           Binary crate
@@ -25,13 +26,14 @@ src/
     ├── desktop.rs      Swift protocol adapter (--desktop and --desktop-projects)
     ├── projects.rs     `dust projects` subcommands (scan, list, clean, pin, unpin)
     ├── worktrees.rs    Worktree CLI and Swift review protocol
+    ├── trash.rs        Selected Trash deletion CLI and Swift review protocol
     ├── ui.rs           CLI output and shared formatting
     └── tui/
         ├── mod.rs      State, input, terminal lifecycle and worker
         └── render.rs   Ratatui layout and drawing
 desktop/
 ├── Cargo.toml          Standalone workspace for Windows/Linux desktop GUI
-└── src/                Rust desktop UI for projects and worktrees
+└── src/                Rust desktop UI for projects, worktrees and Trash
 tests/
 ├── structure.rs        Module ownership and file placement
 ├── architecture.rs     Library contracts without frontend dependencies
@@ -58,6 +60,11 @@ flowchart TD
     DesktopShell --> Worktrees
     Worktrees --> Artifacts["Artifact checks and native Trash"]
     Worktrees --> Git["Git worktree remove"]
+    Main --> TrashCLI["Trash CLI and Swift protocol"]
+    TrashCLI --> TrashReview["Selected Trash review · trash_review.rs"]
+    DesktopShell --> TrashReview
+    TrashReview --> Journal["Native Trash receipts · recycle.rs"]
+    TrashReview --> Delete["Verify and remove selected entries"]
     Main --> TUI["Checklist · tui/mod.rs"]
     Main --> Desktop["Desktop protocol · desktop.rs"]
     CLI --> Plan["Plan::scan → CleanupPlan → ConfirmedPlan"]
@@ -81,6 +88,14 @@ The default `frontend` feature enables the executable and its presentation depen
 3. [Policy](src/policy.rs) captures private directory and file identities, ownership, layout evidence and impact. Only verified rebuildable rows start selected.
 4. [Review](src/review.rs) binds exact rows, deduplicated logical sizes and mode to a single-use preview. Changes invalidate confirmation.
 5. [Execution](src/execution.rs) verifies the snapshot again and reports each outcome. [Trash adapters](src/recycle.rs) record moves and validate native receipts for no-replace restoration.
+
+## Selected Trash deletion
+
+Each new move with a native receipt records a SHA-256 digest of the receipt and the ordered filesystem metadata from the reviewed tree. This detects changes to names, identities, link counts, sizes and timestamps without storing a list of child paths or reading file contents. The private journal and operating system account form the trust boundary. The digest checks consistency within that boundary.
+
+The [Trash review](src/trash_review.rs) resolves explicit receipt IDs inside the local Trash, checks ownership and mount boundaries, and rechecks pins, exclusions and the metadata digest before each deletion. Older records without a digest do not grant deletion authority. Restoring requires a free original destination. Deleting a verified Trash entry can proceed even if the original path has since been rebuilt.
+
+On macOS and Linux, execution claims the individual entry in a private sibling directory and removes reviewed files by identity. On Linux it checks the matching Freedesktop metadata file before removal. On Windows, Dust resolves the selected shell item by original path, volume and file ID. It records the paired Recycle Bin metadata file at move time, removes reviewed entries through verified handles, and removes that metadata only after the directory is gone. A late addition prevents removal of the directory. The [CLI](src/frontend/trash.rs) and both desktop shells report logical size independently of the before and after samples of available space on one volume.
 
 ## Project Explorer (`src/projects.rs`)
 

@@ -24,6 +24,8 @@ pub enum Command {
     Projects(crate::projects::Args),
     /// Inspect linked Git worktrees, review build or dependency cleanup, or retire a checkout.
     Worktrees(crate::worktrees::Args),
+    /// Review and permanently delete selected items Dust moved to Trash.
+    Trash(crate::trash::Args),
     /// Restore a recorded Trash move without overwriting a replacement.
     Restore { id: String },
     /// Inspect caches without cleaning. Defaults to all supported global providers.
@@ -48,6 +50,13 @@ pub enum Command {
 
 impl Command {
     pub fn run(self, config_path: Option<PathBuf>) -> anyhow::Result<()> {
+        if let Self::Trash(args) = self {
+            anyhow::ensure!(
+                config_path.is_none(),
+                "Trash reviews use your default protections. Remove --config to continue."
+            );
+            return crate::trash::run(args);
+        }
         if let Self::Worktrees(args) = self {
             return crate::worktrees::run(args, config_path);
         }

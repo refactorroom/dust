@@ -170,7 +170,7 @@ fn purge_go(s: &Snapshot, stopped: impl Fn() -> bool) -> Result<u64, CleanStatus
 
 // Never recursively delete an open-ended directory. A late addition makes
 // removal of its parent fail, even after earlier reviewed files were removed.
-fn delete(
+pub(crate) fn delete(
     s: &Snapshot,
     stopped: impl Fn() -> bool,
     mut done: impl FnMut(&policy::Stamp),
@@ -246,7 +246,11 @@ fn delete(
     }
 }
 #[cfg(unix)]
-fn remove(p: &Path, expected: &policy::Stamp, parent: Option<(u64, u64)>) -> io::Result<()> {
+pub(crate) fn remove(
+    p: &Path,
+    expected: &policy::Stamp,
+    parent: Option<(u64, u64)>,
+) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::{
         ffi::CString,
@@ -292,7 +296,7 @@ fn remove(p: &Path, expected: &policy::Stamp, parent: Option<(u64, u64)>) -> io:
     Ok(())
 }
 #[cfg(windows)]
-fn remove(p: &Path, expected: &policy::Stamp) -> io::Result<()> {
+pub(crate) fn remove(p: &Path, expected: &policy::Stamp) -> io::Result<()> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::*;
     let file = std::fs::OpenOptions::new()
@@ -330,6 +334,36 @@ fn remove(p: &Path, expected: &policy::Stamp) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trash_deletion_never_recurses_into_late_additions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let item = tmp.path().canonicalize().unwrap().join("reviewed");
+        std::fs::create_dir(&item).unwrap();
+        let snapshot = Snapshot::trashed(&item).unwrap();
+        let late = item.join("late.txt");
+        std::fs::write(&late, "keep").unwrap();
+        assert!(delete(&snapshot, || false, |_| {}).is_err());
+        assert_eq!(std::fs::read(late).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn reviewed_file_detects_a_write_even_if_size_and_mtime_match() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("sample");
+        std::fs::write(&file, b"before").unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        let before = policy::scoped_stamp(&file, true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&file, b"edited").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_ne!(policy::scoped_stamp(&file, true).unwrap(), before);
+    }
 
     #[test]
     fn project_trash_moves_only_the_unpinned_build_into_a_private_fixture() {

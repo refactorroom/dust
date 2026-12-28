@@ -13,7 +13,7 @@ use dust::{
 };
 use eframe::egui;
 
-use crate::worktrees::Worktrees;
+use crate::{trash::Trash, worktrees::Worktrees};
 
 #[derive(Debug, Clone)]
 pub struct ReviewItem {
@@ -566,11 +566,13 @@ impl AppState {
 enum Tab {
     Projects,
     Worktrees,
+    Trash,
 }
 
 pub struct DesktopApp {
     state: AppState,
     worktrees: Worktrees,
+    trash: Trash,
     tab: Tab,
 }
 
@@ -584,6 +586,7 @@ impl DesktopApp {
         Self {
             state,
             worktrees: Worktrees::default(),
+            trash: Trash::default(),
             tab: Tab::Projects,
         }
     }
@@ -594,10 +597,18 @@ impl DesktopApp {
             ui.horizontal(|ui| {
                 ui.strong("Dust");
                 ui.separator();
-                let can_switch = self.state.review_modal.is_none() && !self.worktrees.busy();
+                let can_switch = self.state.review_modal.is_none()
+                    && !self.worktrees.busy()
+                    && !self.trash.busy();
                 ui.add_enabled_ui(can_switch, |ui| {
                     ui.selectable_value(&mut self.tab, Tab::Projects, "Projects");
                     ui.selectable_value(&mut self.tab, Tab::Worktrees, "Worktrees");
+                    if ui
+                        .selectable_value(&mut self.tab, Tab::Trash, "Trash")
+                        .changed()
+                    {
+                        self.trash.refresh(ctx);
+                    }
                 });
             });
             ui.add_space(4.0);
@@ -642,6 +653,7 @@ impl eframe::App for DesktopApp {
         self.navigation(ctx);
         match self.tab {
             Tab::Worktrees => return self.worktrees.show(ctx),
+            Tab::Trash => return self.trash.show(ctx),
             Tab::Projects => {}
         }
         self.handle_keyboard(ctx);

@@ -62,7 +62,7 @@ open ./build/Dust.app
 
 `make build` is an alias for `make app`. Run `make installer` to create a package for your Mac’s architecture and a matching SHA-256 checksum in `build/`.
 
-The macOS app includes **Global Caches**, **Projects** and **Worktrees**. Choose a folder to inspect local projects or linked Git checkouts. Project and worktree artifact reviews use Trash.
+The macOS app includes **Global Caches**, **Projects**, **Worktrees** and **Trash**. Choose a folder to inspect local projects or linked Git checkouts. Project and worktree artifact reviews use Trash. [Review selected Trash items](#permanently-delete-selected-trash-items) when you are ready to reclaim disk space.
 
 In **Global Caches**, open **Review Cleanup** to check eligible paths and sizes. **Permanently Delete** bypasses Trash. Choose Cancel to leave files in place.
 
@@ -280,6 +280,25 @@ For a custom Cargo directory such as `linux-target`, Dust looks for a Cargo cach
 Close active builds, editors and agents first. Dust can detect open files and locks on supported systems, but cannot see every unsaved editor buffer. A detached HEAD, missing activity evidence, changed files, untracked or ignored data (including generated files) or an uncertain registration blocks removal. Review artifacts separately, then rescan. Dust never discards ignored files as part of a removal review.
 
 Artifact cleanup uses Trash or Recycle Bin and keeps the checkout. A move may free no space until you empty Trash yourself. Pins, exclusions and Git locks still apply. Older project cleanup commands skip linked or ambiguous Git checkouts. Use `dust --history --json` for outcomes and logical byte counts. See the [platform checks](docs/releases/worktree-cleaner-checks.md).
+
+### Permanently delete selected Trash items
+
+Open **Trash** in the desktop app. Select the specific items Dust moved, choose **Review Deletion**, and check the original paths, Trash locations and sizes. Nothing starts selected. Type `DELETE SELECTED` to enable permanent deletion. Cancel keeps the items in Trash.
+
+In the terminal, list the receipts and substitute the exact IDs you want to review.
+
+```sh
+dust trash list
+dust trash list --json
+dust trash delete ID1 ID2 --dry-run
+dust trash delete ID1 ID2
+```
+
+The last command prompts in an interactive terminal. Enter `DELETE SELECTED` to proceed or press Enter to cancel. **Deletion is permanent.** The command accepts Dust receipt IDs only. It has no empty-all or unattended mode. If you rebuilt a project after cleanup, the new files at the original location stay in place.
+
+Dust checks the native Trash entry against the file identities, sizes and timestamps recorded at the move. A mismatch, a pin or exclusion, an unsafe link, or an unverifiable receipt blocks deletion. Older receipts without a file inventory remain usable for restore where supported. Only new verified moves qualify here. On Windows, Dust requires a matching entry in the local Recycle Bin. Use the system Trash for items Dust cannot verify.
+
+The preview shows **logical size**, counting internal hard links once. After confirmation Dust shows each outcome and samples **available space** on the same volume before and after the batch. The observed change can be smaller than the selected size, zero or negative. Other disk activity, filesystem snapshots and delayed reclamation can affect the measurement. Missing measurements are reported as unavailable.
 
 ### Scripting, History, and Scheduled Runs
 

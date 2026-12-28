@@ -53,6 +53,7 @@ private enum DashboardTab: String, CaseIterable, Identifiable {
     case global = "Global Caches"
     case projects = "Projects"
     case worktrees = "Worktrees"
+    case trash = "Trash"
 
     var id: String { rawValue }
 }
@@ -70,13 +71,16 @@ struct Dashboard: View {
     @LocalState private var busy = true
     @LocalState private var projectsBusy = false
     @LocalState private var worktreesBusy = false
+    @LocalState private var trashBusy = false
     @LocalState private var status = "Scanning caches…"
     @LocalState private var projectsStatus = "Choose folders to scan"
     @LocalState private var worktreesStatus = "Choose a location"
+    @LocalState private var trashStatus = "Checking Trash…"
     @LocalState private var failure: FailureReport?
     @LocalState private var scan = 0
     @LocalState private var projectRescan = 0
     @LocalState private var worktreeRescan = 0
+    @LocalState private var trashRescan = 0
     @LocalState private var hop = 0
     @LocalState private var expanded: Set<String> = []
     @LocalState private var hovered: String?
@@ -141,6 +145,7 @@ struct Dashboard: View {
         case .global: busy
         case .projects: projectsBusy
         case .worktrees: worktreesBusy
+        case .trash: trashBusy
         }
     }
 
@@ -149,6 +154,7 @@ struct Dashboard: View {
         case .global: status
         case .projects: projectsStatus
         case .worktrees: worktreesStatus
+        case .trash: trashStatus
         }
     }
 
@@ -168,6 +174,10 @@ struct Dashboard: View {
                 .font(.body)
                 .frame(width: 334)
                 .padding(.leading, 4)
+                .disabled(trashBusy)
+                .onChange(of: tab) { _, next in
+                    if next == .trash { trashRescan += 1 }
+                }
                 Spacer(minLength: 0)
                 if activeBusy { ProgressView().controlSize(.small) }
                 Text(activeStatus).font(.callout).foregroundStyle(muted).lineLimit(1).help(activeStatus)
@@ -179,6 +189,8 @@ struct Dashboard: View {
                         projectRescan += 1
                     case .worktrees:
                         worktreeRescan += 1
+                    case .trash:
+                        trashRescan += 1
                     }
                 } label: {
                     Label("Rescan", systemImage: "arrow.clockwise")
@@ -215,6 +227,18 @@ struct Dashboard: View {
                 .allowsHitTesting(tab == .worktrees)
                 .accessibilityHidden(tab != .worktrees)
                 .disabled(tab != .worktrees)
+
+                TrashView(
+                    mascot: Self.mascot,
+                    rescanTrigger: trashRescan,
+                    hop: $hop,
+                    busy: $trashBusy,
+                    status: $trashStatus
+                )
+                .opacity(tab == .trash ? 1 : 0)
+                .allowsHitTesting(tab == .trash)
+                .accessibilityHidden(tab != .trash)
+                .disabled(tab != .trash)
             }
         }
         .padding(.horizontal, 28).frame(minWidth: 600, minHeight: 450)
