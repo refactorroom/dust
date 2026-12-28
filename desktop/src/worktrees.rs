@@ -764,7 +764,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(report.worktrees.len(), 1, "{:?}", report.warnings);
-        assert!(report.eligible_bytes > 0);
+        assert!(report.eligible_bytes > 0, "{report:?}");
         let mut inventory = Worktrees {
             report: Some(report),
             roots: vec![tree.clone()],
